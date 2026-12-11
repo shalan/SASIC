@@ -2,19 +2,27 @@
 
     sasic check  TILE.yaml                         is the tile description usable?
     sasic fabric TILE.yaml -o FABRIC.def           the fabric as a DEF: rows, cells and pins
-                 [--cols N --rows M]               size in tiles (the description's own by default)
-                 [--margin-sites S --margin-rows R] [--name NAME]
+    sasic place  TILE.yaml NETLIST.json -o PLACEMENT.json
+                                                   put a synthesized design on the fabric
+    sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def
+                                                   the fabric with the placed design on it, as a DEF
+
+``fabric`` and ``place`` take the fabric's size: --cols N --rows M in tiles (the description's own by default) and
+--margin-sites S --margin-rows R. ``place`` records it in the placement, and ``def`` reads it from there.
 """
 from __future__ import annotations
 
 import argparse
 import sys
+import time
 
 from . import __version__
-from .defout import fabric_def
+from .defout import fabric_def, placed_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
+from .netlist import load_netlist
 from .pins import plan
-from .tile import TileError, load_tile
+from .place import MOVES_PER_CELL, anneal, constructive, read_placement, wirelength, write_placement
+from .tile import load_tile
 
 
 def cmd_check(a) -> int:
@@ -42,8 +50,42 @@ def cmd_fabric(a) -> int:
     return 0
 
 
+def cmd_place(a) -> int:
+    tile = load_tile(a.tile)
+    netlist = load_netlist(a.netlist, a.top)
+    fabric = build_fabric(tile, a.cols, a.rows, margin_sites=a.margin_sites, margin_rows=a.margin_rows)
+    pins = plan(fabric.die_w, fabric.die_h)
+    if a.effort < 0 or (a.seconds is not None and a.seconds < 0):
+        raise ValueError("--effort and --seconds cannot be negative")
+    started = time.time()
+    start = constructive(fabric, pins, netlist)
+    moves = None if a.seconds is not None else a.effort * len(netlist.cells)
+    pl = anneal(fabric, pins, netlist, start, seed=a.seed, moves=moves, seconds=a.seconds)
+    write_placement(a.out, fabric, netlist, pl)
+    mm = 1000 * tile.dbu
+    budget = f"{a.seconds:g} s of annealing" if a.seconds is not None else f"{moves} moves"
+    print(f"{netlist.name} on {fabric.name}: {len(pl)} cells placed, "
+          f"wirelength {wirelength(fabric, pins, netlist, pl) / mm:.2f} mm "
+          f"({wirelength(fabric, pins, netlist, start) / mm:.2f} mm before annealing), "
+          f"{budget}, {time.time() - started:.1f} s -> {a.out}")
+    return 0
+
+
+def cmd_def(a) -> int:
+    tile = load_tile(a.tile)
+    netlist = load_netlist(a.netlist, a.top)
+    fabric, pl = read_placement(a.placement, tile, netlist)
+    pins = plan(fabric.die_w, fabric.die_h)
+    with open(a.out, "w") as f:
+        f.write(placed_def(fabric, pins, netlist, pl))
+    print(f"{netlist.name} on {fabric.name}: {len(fabric.cells)} cells, {len(pl)} of them the design's, "
+          f"{len(netlist.nets)} nets -> {a.out}")
+    return 0
+
+
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="sasic", description="Structured-ASIC fabrics on SKY130.")
+    ap = argparse.ArgumentParser(prog="sasic",
+                                 description="Structured-ASIC fabrics on SKY130, and designs placed on them.")
     ap.add_argument("--version", action="version", version=f"sasic {__version__}")
     sub = ap.add_subparsers(dest="command", required=True)
 
@@ -51,24 +93,47 @@ def main(argv=None) -> int:
     p.add_argument("tile", help="tile description (YAML)")
     p.set_defaults(fn=cmd_check)
 
-    p = sub.add_parser("fabric", help="write a fabric as a DEF")
+    size = argparse.ArgumentParser(add_help=False)
+    size.add_argument("--cols", type=int, help="tiles across (default: the description's tiles_x)")
+    size.add_argument("--rows", type=int, help="tiles up (default: the description's tiles_y)")
+    size.add_argument("--margin-sites", type=int, default=MARGIN_SITES,
+                      help=f"margin left and right of the cells, in sites (default {MARGIN_SITES})")
+    size.add_argument("--margin-rows", type=int, default=MARGIN_ROWS,
+                      help=f"margin below and above the cells, in rows (default {MARGIN_ROWS})")
+
+    p = sub.add_parser("fabric", parents=[size], help="write a fabric as a DEF")
     p.add_argument("tile", help="tile description (YAML)")
     p.add_argument("-o", "--out", required=True, help="the DEF to write")
-    p.add_argument("--cols", type=int, help="tiles across (default: the description's tiles_x)")
-    p.add_argument("--rows", type=int, help="tiles up (default: the description's tiles_y)")
-    p.add_argument("--margin-sites", type=int, default=MARGIN_SITES,
-                   help=f"margin left and right of the cells, in sites (default {MARGIN_SITES})")
-    p.add_argument("--margin-rows", type=int, default=MARGIN_ROWS,
-                   help=f"margin below and above the cells, in rows (default {MARGIN_ROWS})")
     p.add_argument("--name", help="the DEF's design name (default: <tile>_<cols>x<rows>)")
     p.set_defaults(fn=cmd_fabric)
+
+    p = sub.add_parser("place", parents=[size], help="place a synthesized design on a fabric")
+    p.add_argument("tile", help="tile description (YAML)")
+    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("-o", "--out", required=True, help="the placement to write (JSON)")
+    p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
+    p.add_argument("--seed", type=int, default=1, help="seed of the annealer's random moves (default 1)")
+    p.add_argument("--effort", type=int, default=MOVES_PER_CELL,
+                   help=f"annealing moves per cell of the design (default {MOVES_PER_CELL}); 0 keeps the first placement")
+    p.add_argument("--seconds", type=float,
+                   help="anneal for this long instead; the result then depends on the machine")
+    p.set_defaults(fn=cmd_place)
+
+    p = sub.add_parser("def", help="write the fabric with a placed design on it as a DEF")
+    p.add_argument("tile", help="tile description (YAML)")
+    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("placement", help="the placement sasic place wrote")
+    p.add_argument("-o", "--out", required=True, help="the DEF to write")
+    p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
+    p.set_defaults(fn=cmd_def)
 
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (TileError, ValueError, OSError) as e:
+    except (ValueError, OSError) as e:
         # a bad input is the user's to fix: say what and where, without a traceback
-        print(f"sasic: {e}", file=sys.stderr)
+        missing = isinstance(e, OSError) and e.filename
+        print(f"sasic: {e.filename}: {e.strerror}" if missing else f"sasic: {e}", file=sys.stderr)
         return 1
 
 

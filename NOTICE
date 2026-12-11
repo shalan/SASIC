@@ -1,0 +1,7 @@
+SASIC — Structured ASIC on Sky130
+Copyright 2025 Mohamed Shalan
+
+This product includes software adapted from py-fabplace by Yomna Hisham
+(https://github.com/yomnahisham/py-fabplace): the simulated-annealing engine
+(sasic/sa.py) and the constructive placement and annealing set-up
+(sasic/place.py).

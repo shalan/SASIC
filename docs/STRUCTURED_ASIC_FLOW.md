@@ -2,9 +2,9 @@
 
 Complete guide for designing with the SASIC (Structured ASIC) platform using SkyWater 130nm PDK.
 
-> **Status.** Fabric generation (section 1.3, the pin notes in Phase 5 and the command reference) describes the
-> current `sasic` command. The rest of this guide predates the 66 × 11 tiles in `fabric/` and the repository's
-> present layout: its paths (`structured/...`), tile sizes and placement commands are being brought up to date
+> **Status.** Fabric generation (section 1.3), placement (Phase 4), the pin notes in Phase 5 and the command
+> reference describe the current `sasic` command. The rest of this guide predates the 66 × 11 tiles in `fabric/`
+> and the repository's present layout: its paths (`structured/...`) and tile sizes are being brought up to date
 > as each part of the flow moves into the `sasic` package.
 
 ---
@@ -690,114 +690,132 @@ WARNING: Inferred latch for signal 'q'
 
 ### 4.1 Placement Overview
 
-The placement phase:
-1. Reads the mapped netlist (JSON)
-2. Reads fabric cell positions (YAML)
-3. Solves Quadratic Assignment Problem (QAP)
-4. Assigns each netlist cell to a fabric cell
-5. Outputs placement in DEF format
+The fabric's cells do not move. Placing a design is choosing, for each of its cells, which logic cell of the
+fabric stands for it:
+
+1. `sasic place` reads the mapped netlist (the `*_mapped.json` of `synth.py`) and builds the fabric from the
+   tile description.
+2. It checks that the design fits: a fabric pin for every port, a fabric cell for every cell.
+3. It makes a first placement, then shortens the wires by simulated annealing.
+4. It writes the placement: which fabric cell each cell of the design is on.
+5. `sasic def` writes the fabric with the placed design on it as a DEF.
 
 ### 4.2 Running Placement
 
-#### Basic Command
-
 ```bash
-python3 tools/place.py \
-    --netlist your_design.json \
-    --fabric-cells structured/fabric/fabric_cells.yaml \
-    --pins structured/fabric/pins.yaml \
-    --output your_design.def
-```
+# on the fabric the tile description gives (32 x 32 tiles)
+sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json -o output/arith.place.json
 
-#### Full Command with Options
+# on a fabric of another size
+sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json \
+    --cols 10 --rows 10 -o output/arith.place.json
 
-```bash
-python3 tools/place.py \
-    --netlist your_design.json \
-    --fabric-cells structured/fabric/fabric_cells.yaml \
-    --pins structured/fabric/pins.yaml \
-    --output your_design.def \
-    --verbose \
-    --seed 42
+# the placed fabric as a DEF; the fabric's size is read from the placement
+sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+    -o output/arith.def
 ```
 
 ### 4.3 Placement Algorithm
 
-The placer uses a two-phase approach:
+**The start.** Cells are taken breadth first from the pins inwards. Each goes to the free fabric cell of its type
+nearest the middle of the cells and pins it is already connected to. Nets that join more than 64 cells (a reset)
+pull on nothing at this point.
 
-#### Phase 1: Initial Assignment (Hungarian Algorithm)
+**Annealing.** A move takes a random cell to a random fabric cell of its type within a window of tiles, and swaps
+with the cell already there. A move that shortens the wires is kept; one that lengthens them is kept with a
+probability that falls as the temperature does. The window shrinks as fewer moves are accepted, and the
+temperature follows VPR's schedule. The last 5% of the moves only take improvements.
 
-- Solves linear assignment problem
-- Minimizes total connection distance
-- Optimal for linear approximation
-- Time: O(n³) where n = number of cells
+**What is measured.** The wirelength is the sum, over every net but the clock, of the half perimeter of the box
+around what the net joins: a cell counts at its centre, a port at its pin. The clock is left out because its
+wires are the clock tree's.
 
-#### Phase 2: Refinement (Simulated Annealing)
-
-- Iteratively swaps cell assignments
-- Accepts bad moves with decreasing probability
-- Optimizes actual wirelength
-- Temperature schedule: 1000 → 0.1
+**Spreading.** No tile takes more of the design than half its logic cells, or 1.2 times the average per tile
+when that is more. A design is spread rather than packed into the tiles nearest its pins, where its wires
+could not all be routed.
 
 ### 4.4 Placement Parameters
 
 | Parameter | Required | Description |
 |-----------|----------|-------------|
-| `--netlist` | Yes | Mapped netlist (JSON) |
-| `--fabric-cells` | Yes | Fabric cell positions (YAML) |
-| `--pins` | Yes | I/O pin positions (YAML) |
-| `--output` | Yes | Output DEF file |
-| `--seed` | No | Random seed for reproducibility |
-| `--verbose` | No | Enable verbose output |
+| `TILE.yaml` | Yes | Tile description |
+| `NETLIST.json` | Yes | Mapped netlist, Yosys JSON (`write_json`) |
+| `-o` | Yes | The placement to write (JSON) |
+| `--cols`, `--rows` | No | Fabric size in tiles (default: the tile description's) |
+| `--margin-sites`, `--margin-rows` | No | Margin around the cells (default 10 sites, 2 rows) |
+| `--top` | No | The design's module (default: the one Yosys marked as top) |
+| `--seed` | No | Seed of the random moves (default 1) |
+| `--effort` | No | Annealing moves per cell of the design (default 1000); 0 keeps the first placement |
+| `--seconds` | No | Anneal for this long instead of counting moves |
+
+The same netlist, fabric, seed and effort give the same placement again. With `--seconds` the result depends
+on how fast the machine is.
+
+More effort gives shorter wires and takes longer in proportion. For the 6502 (3,240 cells) on 10 x 10 tiles,
+on one laptop: 104.8 mm at 300 moves per cell (about 5 s), 83.0 mm at 1000 (16 s), 70.7 mm at 3000 (46 s).
 
 ### 4.5 Output Files
 
 ```
-your_design.def          # Placement in DEF format
-placement_stats.txt      # Wirelength and statistics
+arith.place.json         # which fabric cell each cell of the design is on, and the fabric's size
+arith.def                # the fabric with the design on it
+```
+
+The placement file:
+
+```json
+{
+ "design": "sasic_top",
+ "fabric": { "tile": "nand2_11x66", "cols": 10, "rows": 10, "margin_sites": 10, "margin_rows": 2 },
+ "cells": {
+  "$abc$2554$auto$blifparse.cc:397:parse_blif$2555": "T2Y7__R5_I2L",
+  ...
+ }
+}
 ```
 
 ### 4.6 Understanding DEF Output
 
-The DEF file contains:
+The DEF is the fabric's own (see 1.3) with two changes: a fabric cell the design uses carries the design's
+instance name, and there is a `NETS` section with the design's nets. Cells the design does not use keep their
+fabric names and are connected to nothing; holding their inputs at a level is a later step of the flow.
 
 ```def
 DESIGN sasic_top ;
 UNITS DISTANCE MICRONS 1000 ;
-
-DIEAREA ( 0 0 ) ( 1003600 989200 ) ;
-
-COMPONENTS 45000 ;
- - cell_123 sky130_fd_sc_hd__nand2_2 + PLACED ( 5500 5000 ) N ;
- - cell_124 sky130_fd_sc_hd__dfbbp_1 + PLACED ( 9866400 9814800 ) FS ;
- ...
+DIEAREA ( 0 0 ) ( 312800 310080 ) ;
+ROW ROW_0 unithd 4600 5440 N DO 660 BY 1 STEP 460 0 ;
+...
+COMPONENTS 14500 ;
+- T0Y0__R0_T0 sky130_fd_sc_hd__tapvpwrvgnd_1 + FIXED ( 4600 5440 ) N ;
+- $abc$2554$auto$blifparse.cc:397:parse_blif$2959 sky130_fd_sc_hd__nand2_2 + FIXED ( 74520 21760 ) N ;
+...
 END COMPONENTS
-
 PINS 122 ;
- - clk + NET clk + DIRECTION INPUT + PLACED ( 501630 0 ) met2 ;
- - in_0 + NET in_0 + DIRECTION INPUT + PLACED ( 4830 0 ) met2 ;
- ...
+...
 END PINS
+NETS 606 ;
+- clk ( PIN clk ) ( $flatten\A.\counter_inst.$auto$ff.cc:337:slice$497 CLK ) ... ;
+...
+END NETS
 END DESIGN
 ```
 
+A pin the design has no port for keeps a net of its own with nothing else on it.
+
 ### 4.7 Placement Quality Metrics
 
-The placer reports:
+`sasic place` prints one line:
 
 ```
-Initial wirelength:  1250000 µm
-Final wirelength:    875000 µm
-Improvement:         30.0%
-
-Average cell distance: 15.2 µm
-Maximum cell distance: 125.7 µm
+sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 2.3 s -> output/arith.place.json
 ```
 
-**Good placement indicators:**
-- Wirelength reduction > 20%
-- Average distance < 20 µm
-- No cells at maximum distance
+A design that does not fit is refused, with what is short:
+
+```
+sasic: sasic_top does not fit on nand2_11x66_32x32: it needs 19569 sky130_fd_sc_hd__inv_2 (the fabric has 19456), 92715 sky130_fd_sc_hd__nand2_2 (the fabric has 67584)
+```
 
 ---
 
@@ -811,22 +829,8 @@ are the fabric's, unchanged.
 
 ### 5.2 Placement Visualization
 
-Generate a visual representation:
-
-```bash
-python3 tools/visualize_placement.py \
-    --def your_design.def \
-    --fabric structured/fabric/fabric.yaml \
-    --output placement.png \
-    --show-pins \
-    --show-density
-```
-
-**Output:**
-- `placement.png` - Visual representation of placement
-- Color-coded by cell type
-- Shows I/O pins
-- Density heatmap overlay
+`sasic` draws no picture of a placement yet. The placed DEF is an ordinary one: OpenROAD reads it once the
+technology and cell LEFs are loaded.
 
 ### 5.3 Export to GDS (Optional)
 
@@ -1011,43 +1015,14 @@ Output: simple_cpu.json
 #### Step 3: Place
 
 ```bash
-python3 tools/place.py \
-    --netlist simple_cpu.json \
-    --fabric-cells structured/fabric/fabric_cells.yaml \
-    --pins structured/fabric/pins.yaml \
-    --output simple_cpu.def \
-    --verbose
+sasic place fabric/nand2_11x66.yaml simple_cpu_mapped.json --cols 10 --rows 10 -o simple_cpu.place.json
+sasic def   fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json -o simple_cpu.def
 ```
 
-**Expected output:**
+**Output** (these lines are `arith`'s; every design has its own numbers):
 ```
-Loading netlist: 45 cells
-Loading fabric: 3240 tiles, 220000 cells
-Running placement...
-
-Phase 1: Initial assignment (Hungarian algorithm)
-  Initial wirelength: 15420 µm
-
-Phase 2: Refinement (Simulated annealing)
-  Final wirelength: 8750 µm
-  Improvement: 43.3%
-
-Output: simple_cpu.def
-```
-
-#### Step 4: Verify
-
-```bash
-# Visualize
-python3 tools/visualize_placement.py \
-    --def simple_cpu.def \
-    --fabric structured/fabric/fabric.yaml \
-    --output simple_cpu_placement.png
-```
-
-**Expected output:**
-```
-✓ Visualization saved to simple_cpu_placement.png
+sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 2.3 s -> arith.place.json
+sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 606 nets -> arith.def
 ```
 
 ---
@@ -1125,7 +1100,7 @@ endcase
 
 **Solution:**
 1. Reduce design size
-2. Use different random seed: `--seed 12345`
+2. Use a different seed or more effort: `--seed 12345`, `--effort 3000`
 3. Check for high-fanout nets
 4. Add pipeline registers
 
@@ -1182,8 +1157,6 @@ sasic/
 │
 └── tools/                      # Python tools
     ├── synth.py               # Synthesis wrapper
-    ├── place.py               # Placement engine
-    ├── visualize_placement.py
     └── draw-fp.py
 ```
 
@@ -1205,19 +1178,9 @@ python3 tools/synth.py \
     --flatten \
     --verbose
 
-# Place design
-python3 tools/place.py \
-    --netlist your_design.json \
-    --fabric-cells structured/fabric/fabric_cells.yaml \
-    --pins structured/fabric/pins.yaml \
-    --output your_design.def \
-    --verbose
-
-# Visualize
-python3 tools/visualize_placement.py \
-    --def your_design.def \
-    --fabric structured/fabric/fabric.yaml \
-    --output placement.png
+# Place design, then write the placed fabric as a DEF
+sasic place fabric/nand2_11x66.yaml your_design_mapped.json -o your_design.place.json
+sasic def   fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json -o your_design.def
 ```
 
 ### Fabric Specifications
@@ -1261,26 +1224,10 @@ python3 synth.py [OPTIONS]
 - `--abc-mode`: ABC optimization mode
 - `--clock-period`: Clock period in ns
 
-### place.py
-
-**Purpose:** Quadratic assignment problem solver for placement
-
-**Usage:**
-```bash
-python3 place.py [OPTIONS]
-```
-
-**Key Options:**
-- `--netlist`: Mapped netlist (JSON)
-- `--fabric-cells`: Fabric cell positions (YAML)
-- `--pins`: I/O pin positions (YAML)
-- `--output`: Output DEF file
-- `--seed`: Random seed
-- `--verbose`: Verbose output
-
 ### sasic
 
-**Purpose:** Check a tile description and build a fabric DEF (rows, cells, pins) from it
+**Purpose:** Check a tile description, build a fabric DEF (rows, cells, pins) from it, place a synthesized
+design on the fabric and write the placed fabric as a DEF
 
 **Usage:**
 ```bash
@@ -1289,6 +1236,10 @@ sasic fabric TILE.yaml -o FABRIC.def \
     [--cols N] [--rows M] \
     [--margin-sites 10] [--margin-rows 2] \
     [--name NAME]
+sasic place  TILE.yaml NETLIST.json -o PLACEMENT.json \
+    [--cols N] [--rows M] [--margin-sites 10] [--margin-rows 2] \
+    [--top MODULE] [--seed 1] [--effort 1000 | --seconds S]
+sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--top MODULE]
 ```
 
 ---

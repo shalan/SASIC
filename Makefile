@@ -1,7 +1,7 @@
 SRC_DIR      = designs/src
 SYNTH_DIR    = designs/synth
 
-.PHONY: all synth clean fabric test gen-tile-images
+.PHONY: all synth clean fabric place test gen-tile-images
 
 all: synth
 
@@ -15,6 +15,17 @@ fabric:
 	@mkdir -p output
 	python3 -m sasic fabric $(FABRIC) $(if $(COLS),--cols $(COLS)) $(if $(ROWS),--rows $(ROWS)) \
 		-o output/$(notdir $(basename $(FABRIC))).def
+
+# Place a synthesized design and write the placed fabric as a DEF
+# Usage: make place DESIGN=arith [FABRIC=fabric/nand2_11x66.yaml COLS=10 ROWS=10]
+PLACE_FABRIC = $(or $(FABRIC),fabric/nand2_11x66.yaml)
+place:
+	@test -n "$(DESIGN)" || (echo "Usage: make place DESIGN=<name> [FABRIC=fabric/<name>.yaml COLS=n ROWS=m]" && exit 1)
+	@mkdir -p output
+	python3 -m sasic place $(PLACE_FABRIC) $(SYNTH_DIR)/$(DESIGN)_$(notdir $(basename $(PLACE_FABRIC)))_mapped.json \
+		$(if $(COLS),--cols $(COLS)) $(if $(ROWS),--rows $(ROWS)) -o output/$(DESIGN).place.json
+	python3 -m sasic def $(PLACE_FABRIC) $(SYNTH_DIR)/$(DESIGN)_$(notdir $(basename $(PLACE_FABRIC)))_mapped.json \
+		output/$(DESIGN).place.json -o output/$(DESIGN).def
 
 test:
 	python3 -m unittest discover -s tests

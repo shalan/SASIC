@@ -75,7 +75,7 @@ sasic/
   designs/
     src/              Verilog/SV source files (sasic_top wrapper)
     synth/            Synthesis output (mapped .json and .v netlists)
-  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, DEF
+  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, placement, DEF
   tests/                Unit tests (`python -m unittest discover -s tests`)
   fabric/
     fabric_11x66.yaml     Mixed-gate tile layout definition
@@ -90,11 +90,9 @@ sasic/
   tools/                See tools/README.md for full documentation
     synth.py              Yosys synthesis wrapper
     synthesize_all.sh     Batch synthesis for all designs
-    place.py              Placement solver (Hungarian + SA)
     resource_report.py    Fabric utilization reporting
     draw-tile.py          Tile layout visualization
     draw-fp.py            Interactive floorplan viewer
-    visualize_placement.py  Placement visualization
   docs/                 Flow documentation, design guides, tile images
 ```
 
@@ -147,6 +145,22 @@ Rows alternate N and FS over the whole fabric. The tiles are 11 rows tall, so ev
 flipped: otherwise the top row of one tile and the bottom row of the next would face the same way, with one
 row's power rail on the other's ground rail.
 
+### Place a design
+
+```bash
+# Put the synthesized design on a 10 x 10 fabric: which fabric cell each of its cells is on
+sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json \
+  --cols 10 --rows 10 -o output/arith.place.json
+
+# The fabric with the design on it, as a DEF: the design's names on the cells it uses, and its nets
+sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+  -o output/arith.def
+```
+
+A first placement puts each cell near what it connects to; simulated annealing then shortens the wires
+(`--effort` moves per cell, 1000 by default). The same inputs, `--seed` and `--effort` give the same placement
+again. A design the fabric has too few cells for is refused, with what is short.
+
 ### Wrapping Tiny Tapeout projects
 
 See [docs/tt_wrapping_guide.md](docs/tt_wrapping_guide.md) for instructions on adapting TT-style designs (`tt_um_*`) to the `sasic_top` interface.
@@ -159,4 +173,5 @@ See [docs/tt_wrapping_guide.md](docs/tt_wrapping_guide.md) for instructions on a
 
 ## License
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details, and [NOTICE](NOTICE) for
+the work of others it includes.
