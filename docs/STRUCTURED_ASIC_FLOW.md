@@ -2,7 +2,7 @@
 
 Complete guide for designing with the SASIC (Structured ASIC) platform using SkyWater 130nm PDK.
 
-> **Status.** Fabric generation (section 1.3), placement (Phase 4), the pin notes in Phase 5 and the command
+> **Status.** Fabric generation (section 1.3), placement and the clock tree (Phase 4), the pin notes in Phase 5 and the command
 > reference describe the current `sasic` command. The rest of this guide predates the 66 × 11 tiles in `fabric/`
 > and the repository's present layout: its paths (`structured/...`) and tile sizes are being brought up to date
 > as each part of the flow moves into the `sasic` package.
@@ -698,7 +698,8 @@ fabric stands for it:
 2. It checks that the design fits: a fabric pin for every port, a fabric cell for every cell.
 3. It makes a first placement, then shortens the wires by simulated annealing.
 4. It writes the placement: which fabric cell each cell of the design is on.
-5. `sasic def` writes the fabric with the placed design on it as a DEF.
+5. `sasic clock` builds the clock tree from the fabric's clock buffers (section 4.8).
+6. `sasic def` writes the fabric with the placed design on it, and its clock tree, as a DEF.
 
 ### 4.2 Running Placement
 
@@ -710,10 +711,16 @@ sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
 sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json \
     --cols 10 --rows 10 -o output/arith.place.json
 
+# the clock tree of the placed design
+sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+    -o output/arith.clock.json
+
 # the placed fabric as a DEF; the fabric's size is read from the placement
 sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
-    -o output/arith.def
+    --clock output/arith.clock.json -o output/arith.def
 ```
+
+Without `--clock`, the DEF has the clock as one net from the pin to every flip-flop.
 
 ### 4.3 Placement Algorithm
 
@@ -758,6 +765,7 @@ on one laptop: 104.8 mm at 300 moves per cell (about 5 s), 83.0 mm at 1000 (16 s
 
 ```
 arith.place.json         # which fabric cell each cell of the design is on, and the fabric's size
+arith.clock.json         # the clock tree: what the clock pin and each buffer used drives (section 4.8)
 arith.def                # the fabric with the design on it
 ```
 
@@ -802,6 +810,7 @@ END DESIGN
 ```
 
 A pin the design has no port for keeps a net of its own with nothing else on it.
+With `--clock`, the clock net is cut at the clock tree's buffers (section 4.8).
 
 ### 4.7 Placement Quality Metrics
 
@@ -816,6 +825,83 @@ A design that does not fit is refused, with what is short:
 ```
 sasic: sasic_top does not fit on nand2_11x66_32x32: it needs 19569 sky130_fd_sc_hd__inv_2 (the fabric has 19456), 92715 sky130_fd_sc_hd__nand2_2 (the fabric has 67584)
 ```
+
+### 4.8 Clock Tree
+
+The fabric has clock buffers in every tile (the cell types with `role: clock` in the tile file; `nand2_11x66`
+has two `clkbuf_4` a tile). A clock tree is a choice of which of them to use and what each drives:
+
+```bash
+sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+    -o output/arith.clock.json [--fanout 16] [--max-skew UM] [--max-latency UM] [--buffer-delay UM]
+```
+
+```
+sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.62 mm, latency 330.5 um, skew 41.2 um -> output/arith.clock.json
+```
+
+**The tree.** Every cell on the clock is reached from the clock pin through the same number of buffers, and
+neither the pin nor a buffer drives more than `--fanout` loads. The levels are the fewest that reach every cell:
+one level up to `fanout`² cells, two up to `fanout`³.
+
+**How it is built.** Two groupings of the cells are tried. One cuts them in halves across the wider side, from
+the top down, until each group fits one buffer; the other gathers nearest neighbours from the bottom up. For
+each, the buffers are put on free clock cells level by level, from the flip-flops towards the pin, each as near
+as possible to what it drives (a minimum-cost assignment over the 12 nearest free clock cells of each buffer).
+Single buffers are then moved to nearby free clock cells while that lowers the skew without adding more than a
+tenth to the wire. Of the two trees, the one whose buffers are loaded most evenly is kept, and of two equally
+even ones the one with less wire.
+
+**The model.** Latency is the length of wire from the pin to a cell, measured between cell centres along x and
+y, plus `--buffer-delay` for each buffer; skew is the longest latency less the shortest. The line `sasic clock`
+prints gives these lengths. They guide the construction and are not delays: a buffer's delay depends on what it
+drives, which is why even loading is preferred to short wire.
+
+**Limits.** `--max-skew` and `--max-latency` are lengths in microns under the same model. When one is missed,
+cells at the two extremes are moved or swapped between neighbouring buffers, and buffers are moved at any cost
+in wire, for as long as that helps. A limit still missed is reported as a warning and the tree is written.
+
+**The file.** For the clock pin and for each buffer used, named by its fabric cell, what it drives:
+
+```json
+{
+ "design": "sasic_top",
+ "pin": "clk",
+ "fanout": 16,
+ "drives": {
+  "clk": ["T8Y5__R5_CB"],
+  "T8Y5__R5_CB": ["$flatten\\A.\\counter_inst.$auto$ff.cc:337:slice$497", "..."]
+ }
+}
+```
+
+**In the DEF.** `sasic def --clock` cuts the clock net at the buffers. The pin's net keeps its name and ends at
+the inputs of the first buffers; each buffer drives a net named after the clock net and the buffer. The pins of
+a buffer are the ones its cell type lists in the tile file (`pins: { A: input, X: output }`).
+
+```
+- clk ( PIN clk ) ( T8Y5__R5_CB A ) ;
+- clk_T8Y5__R5_CB ( T8Y5__R5_CB X ) ( $flatten\A.\counter_inst.$auto$ff.cc:337:slice$497 CLK ) ... ;
+```
+
+`sasic def` refuses a tree that is not one of this design as placed: made for another placement, with a buffer
+that is not a clock cell, or missing a cell the clock drives.
+
+**Measured.** Timing analysis in OpenROAD with the clock propagated through the tree, wire resistance and
+capacitance estimated from the placement, typical corner, on the placements `sasic place` makes by default:
+
+| Design | Fabric | Flip-flops | `--fanout` | Buffers | Levels | Clock latency (ns) | Skew (ps) |
+|--------|--------|-----------:|-----------:|--------:|-------:|-------------------:|----------:|
+| arith  | 10 × 10 |  11 | 16 |  1 | 1 | 0.20        |   1 |
+| 6502   | 10 × 10 | 143 |  4 | 48 | 3 | 0.52 – 0.58 |  59 |
+| 6502   | 10 × 10 | 143 |  8 | 21 | 2 | 0.43 – 0.55 | 120 |
+| 6502   | 10 × 10 | 143 | 16 |  9 | 1 | 0.24 – 0.34 | 104 |
+| z80    | 20 × 20 | 160 |  4 | 63 | 3 | 0.54 – 0.90 | 359 |
+| z80    | 20 × 20 | 160 |  8 | 24 | 2 | 0.50 – 0.80 | 305 |
+| z80    | 20 × 20 | 160 | 16 | 10 | 1 | 0.34 – 0.59 | 246 |
+
+A fanout of 16 is the default: it uses the fewest buffers and gives the least latency, and its skew is close to
+the smaller fanouts' or below. Designs with many more flip-flops than these have not been measured.
 
 ---
 
@@ -1016,13 +1102,16 @@ Output: simple_cpu.json
 
 ```bash
 sasic place fabric/nand2_11x66.yaml simple_cpu_mapped.json --cols 10 --rows 10 -o simple_cpu.place.json
-sasic def   fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json -o simple_cpu.def
+sasic clock fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json -o simple_cpu.clock.json
+sasic def   fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json \
+    --clock simple_cpu.clock.json -o simple_cpu.def
 ```
 
 **Output** (these lines are `arith`'s; every design has its own numbers):
 ```
 sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 2.3 s -> arith.place.json
-sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 606 nets -> arith.def
+sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.62 mm, latency 330.5 um, skew 41.2 um -> arith.clock.json
+sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 1 clock buffer, 606 nets -> arith.def
 ```
 
 ---
@@ -1178,9 +1267,11 @@ python3 tools/synth.py \
     --flatten \
     --verbose
 
-# Place design, then write the placed fabric as a DEF
+# Place design, build its clock tree, then write the placed fabric as a DEF
 sasic place fabric/nand2_11x66.yaml your_design_mapped.json -o your_design.place.json
-sasic def   fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json -o your_design.def
+sasic clock fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json -o your_design.clock.json
+sasic def   fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json \
+    --clock your_design.clock.json -o your_design.def
 ```
 
 ### Fabric Specifications
@@ -1239,7 +1330,9 @@ sasic fabric TILE.yaml -o FABRIC.def \
 sasic place  TILE.yaml NETLIST.json -o PLACEMENT.json \
     [--cols N] [--rows M] [--margin-sites 10] [--margin-rows 2] \
     [--top MODULE] [--seed 1] [--effort 1000 | --seconds S]
-sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--top MODULE]
+sasic clock  TILE.yaml NETLIST.json PLACEMENT.json -o CLOCK.json \
+    [--fanout 16] [--max-skew UM] [--max-latency UM] [--buffer-delay UM] [--top MODULE]
+sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--clock CLOCK.json] [--top MODULE]
 ```
 
 ---

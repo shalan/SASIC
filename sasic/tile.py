@@ -4,7 +4,8 @@ The description (see ``fabric/*.yaml``) has four parts::
 
     fabric_info:      technology, site size in microns, database units per micron, site name
     fabric_layout:    how many tiles the fabric has by default (tiles_x, tiles_y)
-    cell_definitions: each cell type's width in sites and its role (logic, clock or infra)
+    cell_definitions: each cell type's width in sites and its role (logic, clock or infra); a clock cell also
+                      names its pins, as ``pins: { A: input, X: output }``
     tile_definition:  the tile's size in sites and rows, and its cells
 
 A cell entry may carry ``repeat`` and ``spacing``: it then stands for ``repeat`` cells ``spacing`` sites apart,
@@ -13,7 +14,7 @@ named ``<template_name>_0``, ``<template_name>_1`` and so on.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import yaml
 
@@ -32,6 +33,7 @@ class CellType:
     name: str
     width: int  # sites
     role: str
+    pins: dict[str, str] = field(default_factory=dict)  # pin -> input or output, where the description says
 
 
 @dataclass(frozen=True)
@@ -145,7 +147,10 @@ def load_tile(path: str) -> Tile:
             raise TileError(f"{path}: {where}width_sites must be positive, not {width}")
         if role not in ROLES:
             raise TileError(f"{path}: {where}role must be one of {', '.join(ROLES)}, not {role!r}")
-        celltypes[name] = CellType(name, width, role)
+        pins = d.get("pins", {})
+        if not isinstance(pins, dict) or any(v not in ("input", "output") for v in pins.values()):
+            raise TileError(f"{path}: {where}pins must map each pin to input or output, not {pins!r}")
+        celltypes[name] = CellType(name, width, role, {str(k): v for k, v in pins.items()})
 
     tdef = _need(doc, "tile_definition", "", path, dict)
     dims = _need(tdef, "dimensions_sites", "tile_definition.", path, dict)

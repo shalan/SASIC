@@ -3,5 +3,6 @@ Copyright 2025 Mohamed Shalan
 
 This product includes software adapted from py-fabplace by Yomna Hisham
 (https://github.com/yomnahisham/py-fabplace): the simulated-annealing engine
-(sasic/sa.py) and the constructive placement and annealing set-up
-(sasic/place.py).
+(sasic/sa.py), the constructive placement and annealing set-up
+(sasic/place.py), the clock tree builder (sasic/clock.py) and the assignment
+solver it uses (sasic/hungarian.py).

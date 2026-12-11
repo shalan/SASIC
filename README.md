@@ -75,7 +75,7 @@ sasic/
   designs/
     src/              Verilog/SV source files (sasic_top wrapper)
     synth/            Synthesis output (mapped .json and .v netlists)
-  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, placement, DEF
+  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, placement, clock tree, DEF
   tests/                Unit tests (`python -m unittest discover -s tests`)
   fabric/
     fabric_11x66.yaml     Mixed-gate tile layout definition
@@ -152,14 +152,22 @@ row's power rail on the other's ground rail.
 sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json \
   --cols 10 --rows 10 -o output/arith.place.json
 
+# The clock tree: which of the fabric's clock buffers to use, and what each drives
+sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+  -o output/arith.clock.json
+
 # The fabric with the design on it, as a DEF: the design's names on the cells it uses, and its nets
 sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
-  -o output/arith.def
+  --clock output/arith.clock.json -o output/arith.def
 ```
 
 A first placement puts each cell near what it connects to; simulated annealing then shortens the wires
 (`--effort` moves per cell, 1000 by default). The same inputs, `--seed` and `--effort` give the same placement
 again. A design the fabric has too few cells for is refused, with what is short.
+
+The clock tree takes the clock from its pin to every flip-flop through the same number of the fabric's clock
+buffers, none driving more than `--fanout` loads (16 by default). With `--clock`, the DEF has the clock net cut
+at those buffers; without it, the clock is one net from the pin to every flip-flop.
 
 ### Wrapping Tiny Tapeout projects
 
