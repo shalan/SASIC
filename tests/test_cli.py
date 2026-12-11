@@ -19,6 +19,8 @@ from test_netlist import P, module, random_design, save
 from test_tile import NAND2, SMALL, write
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+# what a DEF's summary line says of the power grid on a fabric with the default margin
+GRID = ", power grid on met1, met4 and met5 without rings (the margin is under 16 sites and 3 rows)"
 
 
 def sasic(*args):
@@ -45,11 +47,15 @@ class DefTest(unittest.TestCase):
         comps = re.findall(r"^- (\S+) (\S+) \+ FIXED \( (\d+) (\d+) \) (N|FS) ;$", text, re.M)
         self.assertEqual({c[0]: (c[1], int(c[2]), int(c[3]), c[4]) for c in comps},
                          {c.name: (c.type, c.llx, c.lly, c.orient) for c in f.cells.values()})
-        self.assertIn("PINS 122 ;", lines)
+        # the 122 signal pins and the two supply pins of the power grid
+        self.assertIn("PINS 124 ;", lines)
         i = lines.index("- clk + NET clk + DIRECTION INPUT + USE CLOCK")
         self.assertRegex(lines[i + 1], r"^  \+ LAYER met2 \( -140 0 \) \( 140 600 \) \+ FIXED \( \d+ 0 \) N ;$")
-        self.assertEqual(len(re.findall(r"^- \S+ \+ NET ", text, re.M)), 122)
-        self.assertEqual(lines[-2:], ["END PINS", "END DESIGN"])
+        self.assertEqual(len(re.findall(r"^- \S+ \+ NET ", text, re.M)), 124)
+        self.assertEqual(lines[-2:], ["END SPECIALNETS", "END DESIGN"])
+        bare = fabric_def(f, plan(f.die_w, f.die_h), power=False).splitlines()
+        self.assertIn("PINS 122 ;", bare)
+        self.assertEqual(bare[-2:], ["END PINS", "END DESIGN"])
 
     def test_the_def_of_a_placed_design(self):
         f = build_fabric(load_tile(NAND2), 3, 3)
@@ -173,7 +179,8 @@ class CliTest(unittest.TestCase):
     def test_check(self):
         rc, out, err = sasic("check", "fabric/nand2_11x66.yaml")
         self.assertEqual((rc, err), (0, ""))
-        self.assertRegex(out, r"^nand2_11x66: 66 sites x 11 rows, 145 cells \(.*66 sky130_fd_sc_hd__nand2_2.*\)\n$")
+        self.assertRegex(out, r"^nand2_11x66: 66 sites x 11 rows, 145 cells \(.*66 sky130_fd_sc_hd__nand2_2.*\), "
+                              r"power grid on met1, met4 and met5, rings with a margin of 16 sites and 3 rows\n$")
         bad = write(SMALL.replace('origin_sites: { x: 1, y: 0 } }', 'origin_sites: { x: 2, y: 0 } }'))
         rc, out, err = sasic("check", bad)
         self.assertEqual((rc, out), (1, ""))
@@ -186,7 +193,7 @@ class CliTest(unittest.TestCase):
             rc, out, err = sasic("fabric", "fabric/nand2_11x66.yaml", "--cols", "10", "--rows", "10", "-o", out_def)
             self.assertEqual((rc, err), (0, ""))
             self.assertEqual(out, "nand2_11x66_10x10: 10 x 10 tiles, die 312.800 x 310.080 um, 14500 cells "
-                                  f"(200 clock, 3400 infra, 10900 logic), 110 rows, 122 pins -> {out_def}\n")
+                                  f"(200 clock, 3400 infra, 10900 logic), 110 rows, 122 pins{GRID} -> {out_def}\n")
             f = build_fabric(load_tile(NAND2), 10, 10)
             with open(out_def) as fh:
                 self.assertEqual(fh.read(), fabric_def(f, plan(f.die_w, f.die_h)))
@@ -221,7 +228,7 @@ class CliTest(unittest.TestCase):
             rc, out, err = sasic("def", "fabric/nand2_11x66.yaml", design, placement, "-o", out_def)
             self.assertEqual((rc, err), (0, ""))
             self.assertEqual(out, f"sasic_top on nand2_11x66_3x3: 1305 cells, 69 of them the design's, "
-                                  f"{len(n.nets)} nets -> {out_def}\n")
+                                  f"{len(n.nets)} nets{GRID} -> {out_def}\n")
             with open(out_def) as fh:
                 self.assertEqual(fh.read(), placed_def(f, pins, n, pl))
 
@@ -254,7 +261,7 @@ class CliTest(unittest.TestCase):
             rc, out, err = sasic("def", tile, design, placement, "--clock", clock, "-o", out_def)
             self.assertEqual((rc, err), (0, ""))
             self.assertEqual(out, f"sasic_top on nand2_11x66_3x3: 1305 cells, 94 of them the design's, "
-                                  f"{buffers} clock buffers, {len(n.nets)} nets -> {out_def}\n")
+                                  f"{buffers} clock buffers, {len(n.nets)} nets{GRID} -> {out_def}\n")
             with open(out_def) as fh:
                 self.assertEqual(fh.read(), placed_def(f, pins, n, pl, (spec, tree)))
 
@@ -306,7 +313,7 @@ class CliTest(unittest.TestCase):
             self.assertEqual((rc, err), (0, ""))
             tied = len(open_inputs(f, pl, design_nets(f, n, pl, tree, rep)))
             self.assertEqual(out, f"sasic_top on nand2_11x66_3x3: 1305 cells, 94 of them the design's, 2 clock buffers, "
-                                  f"2 buffers on 1 repeated net, {tied} open inputs tied, {len(n.nets)} nets -> {out_def}\n")
+                                  f"2 buffers on 1 repeated net, {tied} open inputs tied, {len(n.nets)} nets{GRID} -> {out_def}\n")
             with open(out_def) as fh:
                 self.assertEqual(fh.read(), placed_def(f, pins, n, pl, tree, rep, tie=True))
             # each of the three is its own choice

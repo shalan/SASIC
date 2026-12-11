@@ -13,6 +13,9 @@
 
 ``fabric`` and ``place`` take the fabric's size: --cols N --rows M in tiles (the description's own by default) and
 --margin-sites S --margin-rows R. ``place`` records it in the placement, and ``def`` reads it from there.
+
+Both DEFs carry the power grid the tile describes; --no-power leaves it out. Its rings are drawn when the margin
+has room for them, and --rings widens the margin to that.
 """
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
 from .netlist import load_netlist
 from .pins import plan
 from .place import MOVES_PER_CELL, anneal, constructive, read_placement, wirelength, write_placement
+from .power import build_grid, grid_problems
 from .repair import CONSTANT, MAX_FANOUT, buffer_nets, free_buffers, read_repair, write_repair
 from .tie import open_inputs
 from .tile import load_tile
@@ -35,32 +39,72 @@ from .tile import load_tile
 def cmd_check(a) -> int:
     tile = load_tile(a.tile)
     problems = tile.problems()
+    problems = problems or [f"power grid: {p}" for p in grid_problems(tile)]
     for p in problems:
         print(f"{a.tile}: {p}", file=sys.stderr)
     if problems:
         return 1
     counts = ", ".join(f"{n} {name}" for name, n in sorted(tile.count().items()) if n)
-    print(f"{tile.name}: {tile.width} sites x {tile.height} rows, {len(tile.slots)} cells ({counts})")
+    grid = ""
+    if tile.power:
+        p = tile.power
+        layers = [p.rail_layer, p.vertical.layer] + ([p.horizontal.layer] if p.horizontal else [])
+        grid = f", power grid on {_list(layers)}"
+        if p.ring:
+            sites, rows = tile.ring_margin()
+            grid += f", rings with a margin of {_n(sites, 'site')} and {_n(rows, 'row')}"
+    print(f"{tile.name}: {tile.width} sites x {tile.height} rows, {len(tile.slots)} cells ({counts}){grid}")
     return 0
+
+
+def _list(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _fabric(tile, a, name=None):
+    """the fabric of the size the command line asks for; --rings makes the margin what the rings need, at least"""
+    sites, rows = a.margin_sites, a.margin_rows
+    if a.rings:
+        need = tile.ring_margin()
+        if need is None:
+            raise ValueError(f"{a.tile}: --rings, but the description has no power grid with a ring")
+        sites, rows = max(sites, need[0]), max(rows, need[1])
+    return build_fabric(tile, a.cols, a.rows, margin_sites=sites, margin_rows=rows, name=name)
+
+
+def _grid_note(fabric, power: bool) -> str:
+    """what a DEF's summary line says of the power grid"""
+    grid = build_grid(fabric) if power else None
+    if grid is None:
+        return ""
+    if grid.rings:
+        return f", power grid on {_list(grid.layers())} with rings"
+    if fabric.tile.power.ring is None:
+        return f", power grid on {_list(grid.layers())}"
+    sites, rows = fabric.tile.ring_margin()
+    return (f", power grid on {_list(grid.layers())} without rings "
+            f"(the margin is under {_n(sites, 'site')} and {_n(rows, 'row')})")
 
 
 def cmd_fabric(a) -> int:
     tile = load_tile(a.tile)
-    fabric = build_fabric(tile, a.cols, a.rows, margin_sites=a.margin_sites, margin_rows=a.margin_rows, name=a.name)
+    fabric = _fabric(tile, a, a.name)
     pins = plan(fabric.die_w, fabric.die_h)
+    text = fabric_def(fabric, pins, not a.no_power)
     with open(a.out, "w") as f:
-        f.write(fabric_def(fabric, pins))
+        f.write(text)
     roles = ", ".join(f"{n} {role}" for role, n in sorted(fabric.count().items()))
     print(f"{fabric.name}: {fabric.cols} x {fabric.rows} tiles, "
           f"die {fabric.die_w / tile.dbu:.3f} x {fabric.die_h / tile.dbu:.3f} um, "
-          f"{len(fabric.cells)} cells ({roles}), {len(fabric.site_rows())} rows, {len(pins)} pins -> {a.out}")
+          f"{len(fabric.cells)} cells ({roles}), {len(fabric.site_rows())} rows, {len(pins)} pins"
+          f"{_grid_note(fabric, not a.no_power)} -> {a.out}")
     return 0
 
 
 def cmd_place(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
-    fabric = build_fabric(tile, a.cols, a.rows, margin_sites=a.margin_sites, margin_rows=a.margin_rows)
+    fabric = _fabric(tile, a)
     pins = plan(fabric.die_w, fabric.die_h)
     if a.effort < 0 or (a.seconds is not None and a.seconds < 0):
         raise ValueError("--effort and --seconds cannot be negative")
@@ -148,7 +192,7 @@ def cmd_def(a) -> int:
     pins = plan(fabric.die_w, fabric.die_h)
     clock = read_tree(a.clock, layout(fabric, pins), netlist, pl, pins) if a.clock else None
     repair = read_repair(a.repair, fabric, pins, netlist, pl) if a.repair else None
-    text = placed_def(fabric, pins, netlist, pl, clock, repair, a.tie)
+    text = placed_def(fabric, pins, netlist, pl, clock, repair, a.tie, not a.no_power)
     with open(a.out, "w") as f:
         f.write(text)
     extra = ""
@@ -159,7 +203,7 @@ def cmd_def(a) -> int:
     if a.tie:
         extra += f", {_n(len(open_inputs(fabric, pl, design_nets(fabric, netlist, pl, clock, repair))), 'open input')} tied"
     print(f"{netlist.name} on {fabric.name}: {len(fabric.cells)} cells, {len(pl)} of them the design's{extra}, "
-          f"{len(netlist.nets)} nets -> {a.out}")
+          f"{len(netlist.nets)} nets{_grid_note(fabric, not a.no_power)} -> {a.out}")
     return 0
 
 
@@ -180,11 +224,14 @@ def main(argv=None) -> int:
                       help=f"margin left and right of the cells, in sites (default {MARGIN_SITES})")
     size.add_argument("--margin-rows", type=int, default=MARGIN_ROWS,
                       help=f"margin below and above the cells, in rows (default {MARGIN_ROWS})")
+    size.add_argument("--rings", action="store_true",
+                      help="make the margin at least what the power grid's rings need, so that they are drawn")
 
     p = sub.add_parser("fabric", parents=[size], help="write a fabric as a DEF")
     p.add_argument("tile", help="tile description (YAML)")
     p.add_argument("-o", "--out", required=True, help="the DEF to write")
     p.add_argument("--name", help="the DEF's design name (default: <tile>_<cols>x<rows>)")
+    p.add_argument("--no-power", action="store_true", help="leave the power grid out of the DEF")
     p.set_defaults(fn=cmd_fabric)
 
     p = sub.add_parser("place", parents=[size], help="place a synthesized design on a fabric")
@@ -235,6 +282,7 @@ def main(argv=None) -> int:
     p.add_argument("--repair", help="the repair sasic repair wrote; the DEF then has the nets it cut in pieces")
     p.add_argument("--tie", action="store_true",
                    help="hold every input nothing drives high or low, from a tie cell of its tile")
+    p.add_argument("--no-power", action="store_true", help="leave the power grid out of the DEF")
     p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
     p.set_defaults(fn=cmd_def)
 
