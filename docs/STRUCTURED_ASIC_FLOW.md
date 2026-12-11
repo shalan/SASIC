@@ -2,6 +2,11 @@
 
 Complete guide for designing with the SASIC (Structured ASIC) platform using SkyWater 130nm PDK.
 
+> **Status.** Fabric generation (section 1.3, the pin notes in Phase 5 and the command reference) describes the
+> current `sasic` command. The rest of this guide predates the 66 × 11 tiles in `fabric/` and the repository's
+> present layout: its paths (`structured/...`), tile sizes and placement commands are being brought up to date
+> as each part of the flow moves into the `sasic` package.
+
 ---
 
 ## Table of Contents
@@ -65,8 +70,8 @@ A Structured ASIC uses a **pre-defined fabric** of standard cells with fixed pla
          │
          ▼
 ┌──────────────────┐
-│ 2. FABRIC        │  Generate cell instances
-│    GENERATION    │  → fabric_cells.yaml, pins.yaml
+│ 2. FABRIC        │  Generate rows, cells and pins
+│    GENERATION    │  → fabric.def
 └────────┬─────────┘
          │
          ▼
@@ -188,59 +193,53 @@ If you need to customize the fabric:
 
 ### 1.3 Generating Fabric Files
 
-Once the fabric is defined, generate the required files:
-
-#### Generate Cell Instances
+Once the tile is defined, one command checks it and one builds the fabric:
 
 ```bash
-python3 tools/gen_fabric_cells_by_tile.py \
-    --fabric structured/fabric/fabric.yaml \
-    --out structured/fabric/fabric_cells.yaml \
-    --die-margin-um 5.0
+pip install -e .                       # once: installs the sasic command
+
+sasic check  fabric/nand2_11x66.yaml
+sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def
 ```
 
-**Output:** `fabric_cells.yaml` (648,007 lines)
-- Lists all 3,240 tiles
-- Each tile contains 60-70 cell instances
-- Total: ~220,000 cell instances
-- Each cell has: name, orientation (N/FS), x/y coordinates
+`sasic check` reports cells that leave the tile, cells that overlap and sites left empty; a tile with any of
+these cannot be built. `sasic fabric` writes a single DEF holding everything that is the same for every design
+on the fabric.
 
-#### Generate Pin Placement
+**Size.** `--cols` and `--rows` give the size in tiles; without them the fabric has the `tiles_x` by `tiles_y`
+of the tile file (32 × 32). The cells sit `--margin-sites` (default 10, 4.6 µm) from the left and right die
+edges and `--margin-rows` (default 2, 5.44 µm) from the bottom and top, so they stay on the site grid.
 
-```bash
-python3 tools/gen_pins_yaml.py \
-    --fabric structured/fabric/fabric.yaml \
-    --techlef structured/tech/sky130_fd_sc_hd.tlef \
-    --out structured/fabric/pins.yaml \
-    --die-margin-um 5.0 \
-    --corner-keepout-um 5.0 \
-    --pin-spacing-tracks 1
+**Rows.** One `ROW` per row of sites, alternating N and FS from the bottom of the fabric to the top. The count
+runs over the whole fabric, not inside each tile: the tiles are 11 rows tall, so every other row of tiles is
+flipped (N and FS trade places, no cell moves). Counting inside the tile would put the top row of one tile and
+the bottom row of the next the same way up, with one row's power rail on the other's ground rail.
+
+**Cells.** Every cell of every tile, `FIXED`, named `T<col>Y<row>__<template_name>`. An entry with `repeat`
+gives `<template_name>_0`, `<template_name>_1`, … A 10 × 10 fabric of `nand2_11x66` has 14,500 cells: 10,900
+for logic, 200 clock buffers and 3,400 taps, decaps and scan gates (the `role` of each cell type in the tile
+file says which is which).
+
+**Pins.** 122 pins: 40 groups of `in_k`, `out_k`, `oeb_k`, plus `clk` and `rst_n`.
+
+```
+              North (met2):  in/out/oeb 10-19, left to right; rst_n in the middle
+            ┌─────────────────────────────────────────┐
+  West      │                                         │   East
+  (met3)    │                                         │   (met3)
+  0-9,      │               FABRIC                    │   20-29,
+  bottom    │                                         │   top to
+  to top    │                                         │   bottom
+            └─────────────────────────────────────────┘
+              South (met2):  in/out/oeb 30-39, right to left; clk in the middle
 ```
 
-**Output:** `pins.yaml` (885 lines)
-- 122 pins total
-- 40 tri-state I/O groups (in_X, out_X, oeb_X)
-- 1 clock pin (clk)
-- 1 reset pin (rst_n)
-- Pin coordinates aligned to routing tracks
-
-**Pin Layout:**
-```
-        North (met2)
-    in_20-29, out_20-29, oeb_20-29
-    ┌─────────────────────────────┐
-W   │                             │   E
-e   │                             │   a
-s   │      FABRIC CORE            │   s
-t   │      (36×90 tiles)          │   t
-    │                             │
-(m   │                             │   (m
-e   │                             │   e
-t3) │                             │   t3)
-    └─────────────────────────────┘
-    in_0-9, out_0-9, oeb_0-9, clk, rst_n
-        South (met2)
-```
+- The left and right edges are divided into 11 parts with a group at each division; the top and bottom edges
+  into 12, the middle division being left to `rst_n` (top) and `clk` (bottom).
+- Every pin is on a routing track: met2 tracks (0.46 µm pitch) on the top and bottom, met3 tracks (0.68 µm
+  pitch) on the sides. `in`, `out` and `oeb` of a group are two tracks apart with `out` in the middle.
+- `in_*`, `clk` and `rst_n` are inputs, `out_*` and `oeb_*` outputs; `clk` is marked `USE CLOCK`.
+- A die too small to give every pin a track of its own is refused with a message naming the two pins.
 
 ---
 
@@ -804,50 +803,13 @@ Maximum cell distance: 125.7 µm
 
 ## Phase 5: Verification & Export
 
-### 5.1 Pin Overlap Check
+### 5.1 Pin Checks
 
-Verify pins don't overlap with cells:
+There is nothing to run: `sasic fabric` only writes a fabric whose pins are each on a routing track of their
+layer, each on a track of their own, with their shapes inside the die (see 1.3). The pins of a placed design
+are the fabric's, unchanged.
 
-```bash
-python3 tools/check_pin_overlap.py \
-    --def your_design.def \
-    --pins structured/fabric/pins.yaml
-```
-
-**Expected output:**
-```
-Checking 122 pins for overlaps...
-✓ No overlaps detected
-```
-
-### 5.2 Track Alignment Check
-
-Verify pins are on routing tracks:
-
-```bash
-python3 tools/check_pin_tracks.py \
-    --def your_design.def \
-    --techlef structured/tech/sky130_fd_sc_hd.tlef
-```
-
-**Expected output:**
-```
-Checking pin track alignment...
-✓ All 122 pins aligned to routing tracks
-  - met2 pins: 0.46 µm grid
-  - met3 pins: 0.68 µm grid
-```
-
-### 5.3 Pin Spacing Check
-
-Verify minimum pin spacing:
-
-```bash
-python3 tools/test_pin_spacings.py \
-    --pins structured/fabric/pins.yaml
-```
-
-### 5.4 Placement Visualization
+### 5.2 Placement Visualization
 
 Generate a visual representation:
 
@@ -866,7 +828,7 @@ python3 tools/visualize_placement.py \
 - Shows I/O pins
 - Density heatmap overlay
 
-### 5.5 Export to GDS (Optional)
+### 5.3 Export to GDS (Optional)
 
 If you have OpenROAD or similar tools:
 
@@ -1076,16 +1038,6 @@ Output: simple_cpu.def
 #### Step 4: Verify
 
 ```bash
-# Check pin overlaps
-python3 tools/check_pin_overlap.py \
-    --def simple_cpu.def \
-    --pins structured/fabric/pins.yaml
-
-# Check track alignment
-python3 tools/check_pin_tracks.py \
-    --def simple_cpu.def \
-    --techlef structured/tech/sky130_fd_sc_hd.tlef
-
 # Visualize
 python3 tools/visualize_placement.py \
     --def simple_cpu.def \
@@ -1095,8 +1047,6 @@ python3 tools/visualize_placement.py \
 
 **Expected output:**
 ```
-✓ No pin overlaps detected
-✓ All pins aligned to routing tracks
 ✓ Visualization saved to simple_cpu_placement.png
 ```
 
@@ -1179,34 +1129,23 @@ endcase
 3. Check for high-fanout nets
 4. Add pipeline registers
 
-#### Problem: "Pin overlap detected"
+### Fabric Generation Issues
 
-**Cause:** Placement conflict
+#### Problem: "the die is too small for the pin plan"
 
-**Solution:**
-1. Check fabric margin settings
-2. Verify die area in pins.yaml
-3. Reduce design utilization
-
-### Verification Issues
-
-#### Problem: "Pin not on track"
-
-**Cause:** Pin coordinate misalignment
+**Cause:** The fabric has too few tiles for 122 pins to each have a routing track on the die edge.
 
 **Solution:**
-1. Regenerate pins.yaml with correct tech LEF
-2. Check met2/met3 track parameters
-3. Verify database units
+1. Build a larger fabric (`--cols`, `--rows`)
+2. Or widen the margin (`--margin-sites`, `--margin-rows`)
 
-#### Problem: "Pin spacing violation"
+#### Problem: "row N: sites A-B are empty" or "X overlaps Y"
 
-**Cause:** Pins too close together
+**Cause:** The tile description does not fill a row from edge to edge, or two cells share sites.
 
 **Solution:**
-1. Increase `--pin-spacing-tracks` in gen_pins_yaml.py
-2. Check corner keepout settings
-3. Verify track pitch from tech LEF
+1. Run `sasic check` on the tile file and fix the entries it names
+2. Fill leftover sites with decap cells
 
 ---
 
@@ -1244,10 +1183,6 @@ sasic/
 └── tools/                      # Python tools
     ├── synth.py               # Synthesis wrapper
     ├── place.py               # Placement engine
-    ├── gen_fabric_cells_by_tile.py
-    ├── gen_pins_yaml.py
-    ├── check_pin_overlap.py
-    ├── check_pin_tracks.py
     ├── visualize_placement.py
     └── draw-fp.py
 ```
@@ -1255,15 +1190,9 @@ sasic/
 ### Quick Reference Commands
 
 ```bash
-# Generate fabric files (one-time setup)
-python3 tools/gen_fabric_cells_by_tile.py \
-    --fabric structured/fabric/fabric.yaml \
-    --out structured/fabric/fabric_cells.yaml
-
-python3 tools/gen_pins_yaml.py \
-    --fabric structured/fabric/fabric.yaml \
-    --techlef structured/tech/sky130_fd_sc_hd.tlef \
-    --out structured/fabric/pins.yaml
+# Generate the fabric (one-time setup)
+sasic check  fabric/nand2_11x66.yaml
+sasic fabric fabric/nand2_11x66.yaml -o output/fabric.def
 
 # Synthesize design
 python3 tools/synth.py \
@@ -1284,11 +1213,7 @@ python3 tools/place.py \
     --output your_design.def \
     --verbose
 
-# Verify
-python3 tools/check_pin_overlap.py \
-    --def your_design.def \
-    --pins structured/fabric/pins.yaml
-
+# Visualize
 python3 tools/visualize_placement.py \
     --def your_design.def \
     --fabric structured/fabric/fabric.yaml \
@@ -1353,31 +1278,17 @@ python3 place.py [OPTIONS]
 - `--seed`: Random seed
 - `--verbose`: Verbose output
 
-### gen_fabric_cells_by_tile.py
+### sasic
 
-**Purpose:** Generate cell instances from fabric definition
-
-**Usage:**
-```bash
-python3 gen_fabric_cells_by_tile.py \
-    --fabric fabric.yaml \
-    --out fabric_cells.yaml \
-    --die-margin-um 5.0
-```
-
-### gen_pins_yaml.py
-
-**Purpose:** Generate I/O pin placement
+**Purpose:** Check a tile description and build a fabric DEF (rows, cells, pins) from it
 
 **Usage:**
 ```bash
-python3 gen_pins_yaml.py \
-    --fabric fabric.yaml \
-    --techlef sky130_fd_sc_hd.tlef \
-    --out pins.yaml \
-    --die-margin-um 5.0 \
-    --corner-keepout-um 5.0 \
-    --pin-spacing-tracks 1
+sasic check  TILE.yaml
+sasic fabric TILE.yaml -o FABRIC.def \
+    [--cols N] [--rows M] \
+    [--margin-sites 10] [--margin-rows 2] \
+    [--name NAME]
 ```
 
 ---

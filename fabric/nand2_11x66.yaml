@@ -10,18 +10,21 @@ fabric_info:
   technology: "sky130"
   site_dimensions_um: { width: 0.46, height: 2.72 }
   units: 1000
+  site_name: "unithd"
 fabric_layout:
   tiles_x: 32
   tiles_y: 32
+# role: what a cell type is for. logic (the default) is what a design is mapped onto, clock is kept for the
+# clock tree, infra (taps, decaps, the scan gate) is never given to a design.
 cell_definitions:
   sky130_fd_sc_hd__nand2_2:       { width_sites: 5 }
-  sky130_fd_sc_hd__and2_1:        { width_sites: 5 }
-  sky130_fd_sc_hd__clkbuf_4:      { width_sites: 6 }
+  sky130_fd_sc_hd__and2_1:        { width_sites: 5, role: infra }
+  sky130_fd_sc_hd__clkbuf_4:      { width_sites: 6, role: clock }
   sky130_fd_sc_hd__dfbbp_1:       { width_sites: 26 }
   sky130_fd_sc_hd__conb_1:        { width_sites: 3 }
-  sky130_fd_sc_hd__tapvpwrvgnd_1: { width_sites: 1 }
-  sky130_fd_sc_hd__decap_3:       { width_sites: 3 }
-  sky130_fd_sc_hd__decap_4:       { width_sites: 4 }
+  sky130_fd_sc_hd__tapvpwrvgnd_1: { width_sites: 1, role: infra }
+  sky130_fd_sc_hd__decap_3:       { width_sites: 3, role: infra }
+  sky130_fd_sc_hd__decap_4:       { width_sites: 4, role: infra }
   sky130_fd_sc_hd__inv_2:         { width_sites: 3 }
   sky130_fd_sc_hd__buf_2:         { width_sites: 4 }
 tile_definition:

@@ -6,6 +6,11 @@
 
 ---
 
+> **Status.** The numbers in this document (60-site, 4-row tile; taps at sites 0 and 30) describe an earlier
+> tile. The tiles in `fabric/` are 66 sites by 11 rows with taps at sites 0 and 33. The rules themselves still
+> hold, with one addition to Rule 2 below for tiles with an odd number of rows. `sasic check` verifies a tile
+> description and `sasic fabric` builds the fabric.
+
 ## Executive Summary
 
 This document extracts the **mandatory design rules** for creating new structured ASIC fabrics using the SkyWater 130nm HD process. Understanding these rules is critical for:
@@ -103,6 +108,12 @@ x:  0  1  2  3  4  5  6  7  8  9 10 11 ... 29 30 31 32 33 34 35 ... 59
 **DEF Orientation Codes:**
 - `N` = North (normal, 0° rotation)
 - `FS` = Flipped-vertical (South, 180° rotation, also called MX in some tools)
+
+**Tiles with an odd number of rows:**
+- The pattern must hold across tile boundaries too, so rows are counted over the whole fabric, not inside the tile.
+- An 11-row tile ends on an N row; the tile above it therefore starts on FS, and its rows are FS, N, FS, …
+- `sasic fabric` does this by itself: every other row of tiles is flipped and no cell moves.
+- Counting inside the tile would stack two N rows at each boundary, one's power rail on the other's ground rail.
 
 **Physical Reason:**
 - Adjacent rows share power rails (VDD and VSS)
@@ -400,10 +411,9 @@ tile_definition:
 ### Step 7: Validate Fabric
 
 ```bash
-# Generate fabric cells
-python3 tools/gen_fabric_cells_by_tile.py \
-    --fabric fabric.yaml \
-    --out fabric_cells.yaml
+# Check the tile (cells inside the tile, no overlaps, no empty sites) and build a small fabric
+sasic check fabric.yaml
+sasic fabric fabric.yaml --cols 4 --rows 4 -o fabric.def
 
 # Verify width constraints
 python3 -c "
@@ -580,8 +590,8 @@ python3 tools/cell_usage_analysis.py
 
 ### Generate Fabric Files
 ```bash
-python3 tools/gen_fabric_cells_by_tile.py --fabric fabric.yaml --out fabric_cells.yaml
-python3 tools/gen_pins_yaml.py --fabric fabric.yaml --techlef tech/sky130_fd_sc_hd.tlef --out pins.yaml
+sasic check fabric.yaml
+sasic fabric fabric.yaml -o fabric.def
 ```
 
 ### Validate Fabric
