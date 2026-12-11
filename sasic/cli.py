@@ -6,7 +6,9 @@
                                                    put a synthesized design on the fabric
     sasic clock  TILE.yaml NETLIST.json PLACEMENT.json -o CLOCK.json
                                                    the clock tree of the placed design, on the fabric's clock cells
-    sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--clock CLOCK.json]
+    sasic repair TILE.yaml NETLIST.json PLACEMENT.json -o REPAIR.json
+                                                   nets with too many loads, repeated through spare buffers
+    sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--clock CLOCK.json] [--repair REPAIR.json] [--tie]
                                                    the fabric with the placed design on it, as a DEF
 
 ``fabric`` and ``place`` take the fabric's size: --cols N --rows M in tiles (the description's own by default) and
@@ -20,11 +22,13 @@ import time
 
 from . import __version__
 from .clock import FANOUT, build_clock, check_tree, clock_sinks, clock_spec, layout, metrics, missed, read_tree, write_tree
-from .defout import fabric_def, placed_def
+from .defout import design_nets, fabric_def, placed_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
 from .netlist import load_netlist
 from .pins import plan
 from .place import MOVES_PER_CELL, anneal, constructive, read_placement, wirelength, write_placement
+from .repair import CONSTANT, MAX_FANOUT, buffer_nets, free_buffers, read_repair, write_repair
+from .tie import open_inputs
 from .tile import load_tile
 
 
@@ -110,16 +114,51 @@ def cmd_clock(a) -> int:
     return 0
 
 
+# nets left as they are that a repair names one by one, before it only counts the rest
+SHOWN = 5
+
+
+def cmd_repair(a) -> int:
+    tile = load_tile(a.tile)
+    netlist = load_netlist(a.netlist, a.top)
+    fabric, pl = read_placement(a.placement, tile, netlist)
+    pins = plan(fabric.die_w, fabric.die_h)
+    free = len(free_buffers(fabric, pl))
+    repair, report = buffer_nets(fabric, pins, netlist, pl, a.max_fanout)
+    write_repair(a.out, netlist, repair)
+    used = sum(r[2] for r in report if isinstance(r[2], int))
+    # a constant net switches nothing, so it is counted and not warned about
+    constants = sum(1 for r in report if r[2] == CONSTANT)
+    print(f"{netlist.name} on {fabric.name}: {_n(len(report), 'net')} over the fanout limit of {a.max_fanout}, "
+          f"{len(repair.nets)} repeated through {used} of the {_n(free, 'free buffer')}"
+          + (f", {_n(constants, 'constant')} left as {'it is' if constants == 1 else 'they are'}" if constants else "")
+          + f" -> {a.out}")
+    left = [r for r in report if not isinstance(r[2], int) and r[2] != CONSTANT]
+    for net, loads, why in left[:SHOWN]:
+        print(f"sasic: warning: {net} ({loads} loads) is left as it is: {why}", file=sys.stderr)
+    if len(left) > SHOWN:
+        print(f"sasic: warning: {_n(len(left) - SHOWN, 'more net')} left as they are", file=sys.stderr)
+    return 0
+
+
 def cmd_def(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
     fabric, pl = read_placement(a.placement, tile, netlist)
     pins = plan(fabric.die_w, fabric.die_h)
     clock = read_tree(a.clock, layout(fabric, pins), netlist, pl, pins) if a.clock else None
+    repair = read_repair(a.repair, fabric, pins, netlist, pl) if a.repair else None
+    text = placed_def(fabric, pins, netlist, pl, clock, repair, a.tie)
     with open(a.out, "w") as f:
-        f.write(placed_def(fabric, pins, netlist, pl, clock))
-    buffers = f", {_n(sum(1 for _, k, _ in clock[1].nodes if k == 'buf'), 'clock buffer')}" if clock else ""
-    print(f"{netlist.name} on {fabric.name}: {len(fabric.cells)} cells, {len(pl)} of them the design's{buffers}, "
+        f.write(text)
+    extra = ""
+    if clock:
+        extra += f", {_n(sum(1 for _, k, _ in clock[1].nodes if k == 'buf'), 'clock buffer')}"
+    if repair:
+        extra += f", {_n(len(repair.buffers(netlist)), 'buffer')} on {_n(len(repair.nets), 'repeated net')}"
+    if a.tie:
+        extra += f", {_n(len(open_inputs(fabric, pl, design_nets(fabric, netlist, pl, clock, repair))), 'open input')} tied"
+    print(f"{netlist.name} on {fabric.name}: {len(fabric.cells)} cells, {len(pl)} of them the design's{extra}, "
           f"{len(netlist.nets)} nets -> {a.out}")
     return 0
 
@@ -176,12 +215,26 @@ def main(argv=None) -> int:
                    help="what a buffer adds to the latency, as a length of wire in microns (default 0)")
     p.set_defaults(fn=cmd_clock)
 
+    p = sub.add_parser("repair", help="repeat the nets with too many loads through spare buffers")
+    p.add_argument("tile", help="tile description (YAML)")
+    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("placement", help="the placement sasic place wrote")
+    p.add_argument("-o", "--out", required=True, help="the repair to write (JSON)")
+    p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
+    p.add_argument("--max-fanout", type=int, default=MAX_FANOUT,
+                   help=f"loads one driver sees at most before its net is repeated (default {MAX_FANOUT}); "
+                        "a cell type with max_fanout in the tile description takes fewer")
+    p.set_defaults(fn=cmd_repair)
+
     p = sub.add_parser("def", help="write the fabric with a placed design on it as a DEF")
     p.add_argument("tile", help="tile description (YAML)")
     p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
     p.add_argument("placement", help="the placement sasic place wrote")
     p.add_argument("-o", "--out", required=True, help="the DEF to write")
     p.add_argument("--clock", help="the clock tree sasic clock wrote; the DEF then has the clock net cut at its buffers")
+    p.add_argument("--repair", help="the repair sasic repair wrote; the DEF then has the nets it cut in pieces")
+    p.add_argument("--tie", action="store_true",
+                   help="hold every input nothing drives high or low, from a tie cell of its tile")
     p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
     p.set_defaults(fn=cmd_def)
 

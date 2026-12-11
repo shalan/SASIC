@@ -207,9 +207,11 @@ def _clock_cells(lay):
     return sorted(nm for nm, c in lay.cells.items() if c.role == "clock")
 
 
-def _embed(lay, sinks, points, bufs, top, root_pos, L):
-    """puts the buffers of a topology on clock cells level by level from the bottom with Hungarian assignment"""
-    clock_cells = _clock_cells(lay)
+def _embed(lay, sinks, points, bufs, top, root_pos, L, cells=None):
+    """puts the buffers of a topology on clock cells level by level from the bottom with Hungarian assignment
+
+    cells, when given, are the fabric cells the buffers may go on instead of the clock cells (repair.py)"""
+    clock_cells = _clock_cells(lay) if cells is None else sorted(cells)
     if len(bufs) > len(clock_cells):
         raise ClockError(f"the tree needs {len(bufs)} buffers and the fabric has {len(clock_cells)} clock cells")
 
@@ -601,18 +603,23 @@ def drives(tree: Tree, spec: ClockSpec) -> dict[str, list[str]]:
     return out
 
 
-def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree) -> dict[str, list[tuple[str | None, str]]]:
+def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree,
+              nets: dict[str, list[tuple[str | None, str]]] | None = None) -> dict[str, list[tuple[str | None, str]]]:
     """The design's nets with the clock net cut at every buffer of the tree.
+
+    nets, when given, are the design's nets as something else already changed them (repair.py), with the clock
+    net as the design has it.
 
     The pin's own part keeps the net's name and drives the first buffers; every buffer gets a net of its own,
     named after the clock net and the buffer's fabric cell, from its output to what it drives. A buffer appears
     in the terms under its fabric cell's name."""
     clock = next((name for name, terms in netlist.nets.items() if (None, spec.root) in terms), None)
+    nets = netlist.nets if nets is None else nets
     kids: dict[str, list[str]] = {}
     for p, c in tree.edges:
         kids.setdefault(p, []).append(c)
     if clock is None or not kids:
-        return dict(netlist.nets)
+        return dict(nets)
     pins_of = buffer_pins(fabric)
     kind = {i: (k, r) for i, k, r in tree.nodes}
     on_clock: dict[str, list[str]] = {}
@@ -627,7 +634,7 @@ def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree) -> 
             out += [(r, pins_of[fabric.cells[r].type][0])] if k == "buf" else [(r, pin) for pin in on_clock[r]]
         return out
 
-    taken = set(netlist.nets) | set(netlist.ports)
+    taken = set(nets) | set(netlist.ports)
     cut = {}
     for i, (k, r) in kind.items():
         if k == "root":
@@ -640,7 +647,7 @@ def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree) -> 
             taken.add(name)
             cut[name] = [(r, pins_of[fabric.cells[r].type][1])] + loads(i)
     out = {}
-    for name, terms in netlist.nets.items():
+    for name, terms in nets.items():
         if name == clock:
             out.update(cut)
         else:

@@ -18,19 +18,25 @@ fabric_layout:
 
 # role: what a cell type is for. logic (the default) is what a design is mapped onto, clock is kept for the
 # clock tree, infra (taps, decaps, the scan gate) is never given to a design.
+# pins: the signal pins; hi and lo are the constant outputs of a tie cell.
+# tie_off: the level an input is held at when nothing drives it, lo unless given. The levels are the ones each
+# cell leaks least at when hot (sky130_fd_sc_hd at 100 C).
+# buffer: spare cells of this type repeat nets with too many loads. max_fanout: a lower limit for a weak driver.
 cell_definitions:
-  sky130_fd_sc_hd__nand2_2:      { width_sites: 5 }
-  sky130_fd_sc_hd__nand3_2:      { width_sites: 8 }
-  sky130_fd_sc_hd__nor2_2:       { width_sites: 5 }
-  sky130_fd_sc_hd__and2_1:       { width_sites: 5, role: infra }
-  sky130_fd_sc_hd__clkbuf_4:     { width_sites: 6, role: clock, pins: { A: input, X: output } }
-  sky130_fd_sc_hd__dfbbp_1:      { width_sites: 26 }
-  sky130_fd_sc_hd__conb_1:       { width_sites: 3 }
+  sky130_fd_sc_hd__nand2_2:      { width_sites: 5, pins: { A: input, B: input, Y: output } }
+  sky130_fd_sc_hd__nand3_2:      { width_sites: 8, pins: { A: input, B: input, C: input, Y: output } }
+  sky130_fd_sc_hd__nor2_2:       { width_sites: 5, pins: { A: input, B: input, Y: output }, tie_off: { A: hi, B: hi } }
+  sky130_fd_sc_hd__and2_1:       { width_sites: 5, role: infra, pins: { A: input, B: input, X: output } }
+  sky130_fd_sc_hd__clkbuf_4:     { width_sites: 6, role: clock, pins: { A: input, X: output }, tie_off: { A: hi } }
+  # an unused flip-flop is held in reset with its clock low
+  sky130_fd_sc_hd__dfbbp_1:      { width_sites: 26, max_fanout: 8, tie_off: { SET_B: hi },
+                                   pins: { CLK: input, D: input, SET_B: input, RESET_B: input, Q: output, Q_N: output } }
+  sky130_fd_sc_hd__conb_1:       { width_sites: 3, pins: { HI: hi, LO: lo } }
   sky130_fd_sc_hd__tapvpwrvgnd_1: { width_sites: 1, role: infra }
   sky130_fd_sc_hd__decap_3:      { width_sites: 3, role: infra }
   sky130_fd_sc_hd__decap_4:      { width_sites: 4, role: infra }
-  sky130_fd_sc_hd__inv_2:        { width_sites: 3 }
-  sky130_fd_sc_hd__buf_2:        { width_sites: 4 }
+  sky130_fd_sc_hd__inv_2:        { width_sites: 3, pins: { A: input, Y: output } }
+  sky130_fd_sc_hd__buf_2:        { width_sites: 4, buffer: true, pins: { A: input, X: output }, tie_off: { A: hi } }
 
 tile_definition:
   dimensions_sites: { width: 66, height: 11 }

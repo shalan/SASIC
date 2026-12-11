@@ -6,14 +6,16 @@ import tempfile
 import unittest
 
 from sasic.clock import build_clock, clock_spec, drives, layout, read_tree
-from sasic.defout import fabric_def, placed_def
+from sasic.defout import design_nets, fabric_def, placed_def
 from sasic.fabric import build_fabric
 from sasic.netlist import Netlist, load_netlist
 from sasic.pins import plan
 from sasic.place import PlacementError, constructive, read_placement, wirelength
+from sasic.repair import buffer_nets, read_repair
+from sasic.tie import open_inputs
 from sasic.tile import load_tile
 
-from test_netlist import P, random_design
+from test_netlist import P, module, random_design, save
 from test_tile import NAND2, SMALL, write
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -95,6 +97,46 @@ class DefTest(unittest.TestCase):
                          [l for l in plain[first + 1:] if not l.startswith("- clk")])
         self.assertEqual(sum(l.count(" CLK )") for l in lines), 20)
 
+    def test_the_def_with_a_repair_and_ties(self):
+        f = build_fabric(load_tile(NAND2), 3, 3)
+        pins = plan(f.die_w, f.die_h)
+        n = load_netlist(random_design(40, flops=20))
+        pl = constructive(f, pins, n)
+        spec = clock_spec(pins, fanout=4)
+        clock = (spec, build_clock(layout(f, pins), n, pl, spec))
+        repair, _ = buffer_nets(f, pins, n, pl)
+        self.assertEqual(list(repair.nets), ["rst_n"])
+        plain = placed_def(f, pins, n, pl).splitlines()
+        first = plain.index(f"NETS {len(n.nets) + 122 - len(n.ports)} ;")
+        spare = 122 - len(n.ports)
+
+        # a repair alone: the reset in pieces where it was, everything else as it is
+        lines = placed_def(f, pins, n, pl, repair=repair).splitlines()
+        self.assertEqual(lines[:first], plain[:first])
+        self.assertEqual(lines[first], f"NETS {len(n.nets) + spare + len(repair.buffers(n))} ;")
+        at = next(i for i, l in enumerate(plain) if l.startswith("- rst_n ( PIN rst_n )"))
+        bufs = repair.buffers(n)
+        self.assertEqual(lines[at], "- rst_n ( PIN rst_n ) " + " ".join(f"( {b} A )" for b in bufs) + " ;")
+        self.assertTrue(lines[at + 1].startswith(f"- rst_n_{bufs[0]} ( {bufs[0]} X ) ( $g$"))
+        self.assertEqual(lines[first + 1:at] + lines[at + 1 + len(bufs):], plain[first + 1:at] + plain[at + 1:])
+        self.assertEqual(sum(l.count(" RESET_B )") for l in lines), 20)
+
+        # everything: the nets are design_nets', the design's first and the ties last, and nothing is left open
+        nets = design_nets(f, n, pl, clock, repair, tie=True)
+        self.assertEqual(open_inputs(f, pl, nets), [])
+        lines = placed_def(f, pins, n, pl, clock, repair, tie=True).splitlines()
+        self.assertEqual(lines[:first], plain[:first])
+        self.assertEqual(lines[first], f"NETS {len(nets) + spare} ;")
+        body = lines[first + 1:-2]
+        self.assertEqual([l.split()[1] for l in body], list(nets) + [l.split()[1] for l in plain[-2 - spare:-2]])
+        ties = [l for l in body if l.startswith("- tie_")]
+        self.assertEqual(len(ties), sum(1 for k in nets if k.startswith("tie_")))
+        self.assertRegex(ties[0], r"^- tie_hi_(T\d+Y\d+__R\d+_CB1R) \( \1 HI \) \( ")
+        # every input of every cell of the fabric is on a net, once
+        on = sum(l.count(" A )") + l.count(" B )") + sum(l.count(f" {p} )") for p in ("D", "CLK", "SET_B", "RESET_B"))
+                 for l in body)
+        self.assertEqual(on, 9 * (66 * 2 + 2 + 19 + 5 + 2 + 8 * 4))
+
     def test_names_def_would_read_as_something_else(self):
         f = build_fabric(load_tile(NAND2), 3, 3)
         pins = plan(f.die_w, f.die_h)
@@ -116,6 +158,15 @@ class DefTest(unittest.TestCase):
         n = Netlist("d", "d.json", {"u": P + "inv_2"}, {}, {"in_7": [("u", "Y")]})
         with self.assertRaisesRegex(PlacementError, "^d has a net named in_7 that is not on its port in_7, and the"):
             placed_def(f, pins, n, constructive(f, pins, n))
+
+
+def _mixed(d):
+    """a placement of the ten-gate random design on a 2 x 2 fabric of the mixed-gate tile, which has no tie cells"""
+    path = os.path.join(d, "mixed.json")
+    rc, _, err = sasic("place", "fabric/fabric_11x66.yaml", random_design(10), "--cols", "2", "--rows", "2",
+                       "--effort", "0", "-o", path)
+    assert rc == 0, err
+    return path
 
 
 class CliTest(unittest.TestCase):
@@ -232,6 +283,79 @@ class CliTest(unittest.TestCase):
                 self.assertEqual((rc, out), (1, ""), args)
                 self.assertTrue(err.startswith(message), err)
                 self.assertFalse(os.path.exists(out_def))
+
+    def test_repair_then_def(self):
+        design = random_design(60, flops=30)
+        tile = "fabric/nand2_11x66.yaml"
+        with tempfile.TemporaryDirectory() as d:
+            placement, clock, repair, out_def = (os.path.join(d, x) for x in ("p.json", "c.json", "r.json", "p.def"))
+            sasic("place", tile, design, "--cols", "3", "--rows", "3", "--effort", "20", "-o", placement)
+            sasic("clock", tile, design, placement, "-o", clock)
+            rc, out, err = sasic("repair", tile, design, placement, "-o", repair)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(out, "sasic_top on nand2_11x66_3x3: 1 net over the fanout limit of 16, 1 repeated through "
+                                  f"2 of the 41 free buffers -> {repair}\n")
+            t, n = load_tile(NAND2), load_netlist(design)
+            f, pl = read_placement(placement, t, n)
+            pins = plan(f.die_w, f.die_h)
+            rep = read_repair(repair, f, pins, n, pl)
+            self.assertEqual((rep.max_fanout, list(rep.nets), len(rep.buffers(n))), (16, ["rst_n"], 2))
+            tree = read_tree(clock, layout(f, pins), n, pl, pins)
+
+            rc, out, err = sasic("def", tile, design, placement, "--clock", clock, "--repair", repair, "--tie", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            tied = len(open_inputs(f, pl, design_nets(f, n, pl, tree, rep)))
+            self.assertEqual(out, f"sasic_top on nand2_11x66_3x3: 1305 cells, 94 of them the design's, 2 clock buffers, "
+                                  f"2 buffers on 1 repeated net, {tied} open inputs tied, {len(n.nets)} nets -> {out_def}\n")
+            with open(out_def) as fh:
+                self.assertEqual(fh.read(), placed_def(f, pins, n, pl, tree, rep, tie=True))
+            # each of the three is its own choice
+            rc, out, err = sasic("def", tile, design, placement, "--tie", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertIn(", 94 of them the design's, ", out)
+            self.assertRegex(out, r"the design's, \d+ open inputs tied, ")
+            with open(out_def) as fh:
+                self.assertEqual(fh.read(), placed_def(f, pins, n, pl, tie=True))
+
+            # nets that are left are named, the rest is still repaired
+            rc, out, err = sasic("repair", tile, design, placement, "--max-fanout", "2", "-o", repair)
+            self.assertEqual(rc, 0)
+            self.assertRegex(out, r": \d+ nets over the fanout limit of 2, \d+ repeated through \d+ of the 41 free buffers -> ")
+            warned = err.splitlines()
+            self.assertEqual(len(warned), 6)
+            self.assertRegex(warned[0], r"^sasic: warning: \S+ \(\d+ loads\) is left as it is: it needs \d+ buffers and \d+ are free$")
+            self.assertRegex(warned[5], r"^sasic: warning: \d+ more nets left as they are$")
+            read_repair(repair, f, pins, n, pl)
+
+            for args, message in (
+                (("repair", tile, design, placement, "--max-fanout", "1", "-o", out_def),
+                 "sasic: the fanout limit has to be at least 2, not 1\n"),
+                (("def", tile, design, placement, "--repair", clock, "-o", out_def),
+                 f"sasic: {clock}: not a repair written by sasic repair "),
+                (("def", tile, design, placement, "--repair", os.path.join(d, "none.json"), "-o", out_def),
+                 f"sasic: {os.path.join(d, 'none.json')}: No such file or directory\n"),
+                (("def", "fabric/fabric_11x66.yaml", random_design(10), _mixed(d), "--tie", "-o", out_def),
+                 "sasic: tile 0,0 of fabric_11x66_2x2 has "),
+            ):
+                os.path.exists(out_def) and os.remove(out_def)
+                rc, out, err = sasic(*args)
+                self.assertEqual((rc, out), (1, ""), args)
+                self.assertTrue(err.startswith(message), err)
+                self.assertFalse(os.path.exists(out_def))
+
+    def test_repair_counts_constants_and_warns_about_nets_nothing_drives(self):
+        cells = [("t", P + "conb_1", {"LO": [2]})]
+        cells += [(f"u{k}", P + "inv_2", {"A": [2], "Y": [10 + k]}) for k in range(20)]
+        cells += [(f"v{k}", P + "inv_2", {"A": [3], "Y": [40 + k]}) for k in range(18)]
+        design = save({"modules": {"sasic_top": module(cells=cells, wires=[("zero", [2], False), ("loose", [3], False)])}})
+        with tempfile.TemporaryDirectory() as d:
+            placement, repair = os.path.join(d, "p.json"), os.path.join(d, "r.json")
+            sasic("place", "fabric/nand2_11x66.yaml", design, "--cols", "2", "--rows", "2", "--effort", "0", "-o", placement)
+            rc, out, err = sasic("repair", "fabric/nand2_11x66.yaml", design, placement, "-o", repair)
+            self.assertEqual(rc, 0)
+            self.assertEqual(out, "sasic_top on nand2_11x66_2x2: 2 nets over the fanout limit of 16, 0 repeated through "
+                                  f"0 of the 20 free buffers, 1 constant left as it is -> {repair}\n")
+            self.assertEqual(err, "sasic: warning: loose (18 loads) is left as it is: nothing drives it\n")
 
     def test_place_and_def_errors(self):
         design = random_design(60, flops=5)

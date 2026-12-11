@@ -2,7 +2,7 @@
 
 Complete guide for designing with the SASIC (Structured ASIC) platform using SkyWater 130nm PDK.
 
-> **Status.** Fabric generation (section 1.3), placement and the clock tree (Phase 4), the pin notes in Phase 5 and the command
+> **Status.** Fabric generation (section 1.3), placement, the clock tree, repair and tie-off (Phase 4), the pin notes in Phase 5 and the command
 > reference describe the current `sasic` command. The rest of this guide predates the 66 × 11 tiles in `fabric/`
 > and the repository's present layout: its paths (`structured/...`) and tile sizes are being brought up to date
 > as each part of the flow moves into the `sasic` package.
@@ -699,7 +699,9 @@ fabric stands for it:
 3. It makes a first placement, then shortens the wires by simulated annealing.
 4. It writes the placement: which fabric cell each cell of the design is on.
 5. `sasic clock` builds the clock tree from the fabric's clock buffers (section 4.8).
-6. `sasic def` writes the fabric with the placed design on it, and its clock tree, as a DEF.
+6. `sasic repair` repeats the nets with too many loads through the fabric's spare buffers (section 4.9).
+7. `sasic def` writes the fabric with the placed design on it as a DEF, with its clock tree, its repaired nets
+   and every open input tied (section 4.10).
 
 ### 4.2 Running Placement
 
@@ -715,12 +717,18 @@ sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
 sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
     -o output/arith.clock.json
 
+# the nets with too many loads, cut into trees of spare buffers
+sasic repair fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+    -o output/arith.repair.json
+
 # the placed fabric as a DEF; the fabric's size is read from the placement
 sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
-    --clock output/arith.clock.json -o output/arith.def
+    --clock output/arith.clock.json --repair output/arith.repair.json --tie -o output/arith.def
 ```
 
-Without `--clock`, the DEF has the clock as one net from the pin to every flip-flop.
+`--clock`, `--repair` and `--tie` are each optional. Without `--clock`, the DEF has the clock as one net from
+the pin to every flip-flop; without `--repair`, every net is as the netlist has it; without `--tie`, inputs
+that nothing drives are left open.
 
 ### 4.3 Placement Algorithm
 
@@ -766,6 +774,7 @@ on one laptop: 104.8 mm at 300 moves per cell (about 5 s), 83.0 mm at 1000 (16 s
 ```
 arith.place.json         # which fabric cell each cell of the design is on, and the fabric's size
 arith.clock.json         # the clock tree: what the clock pin and each buffer used drives (section 4.8)
+arith.repair.json        # the nets that were cut and the pieces each now consists of (section 4.9)
 arith.def                # the fabric with the design on it
 ```
 
@@ -810,7 +819,8 @@ END DESIGN
 ```
 
 A pin the design has no port for keeps a net of its own with nothing else on it.
-With `--clock`, the clock net is cut at the clock tree's buffers (section 4.8).
+With `--clock`, the clock net is cut at the clock tree's buffers (section 4.8); with `--repair`, the nets it
+cut are written as their pieces (section 4.9); with `--tie`, the tie nets follow the design's (section 4.10).
 
 ### 4.7 Placement Quality Metrics
 
@@ -902,6 +912,99 @@ capacitance estimated from the placement, typical corner, on the placements `sas
 
 A fanout of 16 is the default: it uses the fewest buffers and gives the least latency, and its skew is close to
 the smaller fanouts' or below. Designs with many more flip-flops than these have not been measured.
+
+### 4.9 Fanout Repair
+
+A driver with too many loads switches slowly: the transition at its output misses the library's slew limit, and
+the paths through it lose time. `sasic repair` cuts such a net into a tree of the fabric's spare buffers:
+
+```bash
+sasic repair fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json output/6502.place.json \
+    -o output/6502.repair.json [--max-fanout 16]
+```
+
+```
+sasic_top on nand2_11x66_10x10: 22 nets over the fanout limit of 16, 19 repeated through 40 of the 446 free buffers, 3 constants left as they are -> output/6502.repair.json
+```
+
+**Which nets.** Those with more loads than `--max-fanout` (16 by default), or than the `max_fanout` of the
+driver's cell type in the tile file when that is lower: a flip-flop (`dfbbp_1`) drives 8 at most. The clock is
+the clock tree's. A net a tie cell holds never switches and is left as it is.
+
+**The buffers.** The cells of the type marked `buffer: true` in the tile file (`buf_2`, five a tile) that the
+placement did not use. The loads of a net are grouped by where they are, and each group's buffer goes to a free
+buffer cell near it, by the same grouping and assignment that builds the clock tree. The driver then drives the
+buffers, or a second level of buffers when there are more groups than it may drive; every load ends up behind
+the same number of buffers.
+
+**When buffers run out.** The widest nets are repaired first. A net that needs more buffers than are free is
+left as it is and named in a warning; so is a net nothing drives.
+
+**The file.** For each net that was cut, its pieces: the first keeps the net's name and starts at its driver,
+the others are named after the net and their buffer's fabric cell. A term is `[cell, pin]`, or `[null, port]`.
+The Z80's reset, 137 loads through nine buffers:
+
+```json
+{
+ "design": "sasic_top",
+ "max_fanout": 16,
+ "nets": {
+  "rst_n": {
+   "rst_n": [[null, "rst_n"], ["T2Y5__R2_B2R", "A"], ["T3Y11__R2_B2R", "A"], "..."],
+   "rst_n_T2Y5__R2_B2R": [["T2Y5__R2_B2R", "X"], ["$flatten\\CPU.\\uc.$auto$ff.cc:337:slice$184610", "RESET_B"], "..."],
+   "...": []
+  }
+ }
+}
+```
+
+The netlist and the placement stay as they are: a buffer keeps its fabric cell's name, and `sasic def --repair`
+writes the pieces in place of the net. `sasic def` refuses a repair that is not one of this design as placed:
+pieces that do not join exactly what the net joined, a buffer that is not a free buffer cell, a piece with no
+driver or over the limit.
+
+**Measured.** OpenROAD timing analysis as in 4.8 (clock propagated, 20 ns clock, typical corner), the same
+placement and clock tree before and after `--repair`:
+
+| Design | Fabric | Nets repeated | Buffers | Slew violations | Capacitance violations | Worst setup slack (ns) |
+|--------|--------|--------------:|--------:|----------------:|-----------------------:|-----------------------:|
+| 6502   | 10 × 10 | 19 |  40 |  26 → 0 | 1 → 0 | 12.92 → 13.24 |
+| z80    | 20 × 20 | 47 | 122 | 537 → 0 | 6 → 0 |  2.52 → 6.86 |
+
+`arith` has no net over the limit but two constants.
+
+### 4.10 Tie-off
+
+An input that nothing drives has no defined voltage. Its cell can then draw current through both its
+transistors, and its output is unknown. On a fabric most cells are spare, so most inputs are open: 18,307 for
+`arith` on 10 × 10 tiles, 13,378 for the 6502. `sasic def --tie` puts every one of them on a tie net:
+
+```
+- tie_hi_T0Y0__R0_CB1R ( T0Y0__R0_CB1R HI ) ( T0Y0__R0_DFR SET_B ) ( T0Y0__R0_CB A ) ;
+- tie_lo_T0Y0__R0_CB1R ( T0Y0__R0_CB1R LO ) ( T0Y0__R0_I2L A ) ( T0Y0__R0_N2L_3 A ) ( T0Y0__R0_N2L_3 B ) ... ;
+```
+
+**Which inputs.** Every input pin (`pins` in the tile file) of every cell of the fabric that is on no net once
+the clock tree and the repair are in: spare cells, clock buffers and buffers left unused, and any input of the
+design's own cells that the netlist leaves open.
+
+**The level.** `lo`, unless the cell type's `tie_off` says `hi`. The tile files give the level each cell leaks
+least at when hot: inputs low for `nand2`, `nand3`, `inv` and `and2`, high for `nor2`, `buf_2` and `clkbuf_4`;
+an unused flip-flop is held in reset (`RESET_B` low, `SET_B` high) with its clock and data low.
+
+**The tie cells.** The cell types with a `hi` or a `lo` pin (`conb_1`, eleven a tile in `nand2_11x66`). No tie
+wire leaves its tile. Within a tile each input goes to the nearest tie output with room, 32 inputs an output,
+so each tie cell collects the inputs around it. An output nothing uses yet is taken before one the design
+already uses for a constant of its own; that net then takes the spare inputs at its end.
+
+**When it cannot be done.** A tile whose tie cells cannot hold its open inputs is an error and no DEF is
+written. `fabric_11x66` has no tie cells, so nothing placed on it can be tied.
+
+**Measured.** In the same analysis, the inputs OpenROAD reports as unconnected go from 13,378 to 0 for the 6502
+and from 56,499 to 0 for the Z80, and the timing figures do not change.
+
+With clock tree, repair and ties together, `arith` and the 6502 on 10 × 10 tiles go through OpenROAD's global
+and detailed routing with no violations. The Z80 on 20 × 20 has not been routed.
 
 ---
 
@@ -1102,16 +1205,18 @@ Output: simple_cpu.json
 
 ```bash
 sasic place fabric/nand2_11x66.yaml simple_cpu_mapped.json --cols 10 --rows 10 -o simple_cpu.place.json
-sasic clock fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json -o simple_cpu.clock.json
-sasic def   fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json \
-    --clock simple_cpu.clock.json -o simple_cpu.def
+sasic clock  fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json -o simple_cpu.clock.json
+sasic repair fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json -o simple_cpu.repair.json
+sasic def    fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json \
+    --clock simple_cpu.clock.json --repair simple_cpu.repair.json --tie -o simple_cpu.def
 ```
 
 **Output** (these lines are `arith`'s; every design has its own numbers):
 ```
 sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 2.3 s -> arith.place.json
 sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.62 mm, latency 330.5 um, skew 41.2 um -> arith.clock.json
-sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 1 clock buffer, 606 nets -> arith.def
+sasic_top on nand2_11x66_10x10: 2 nets over the fanout limit of 16, 0 repeated through 0 of the 433 free buffers, 2 constants left as they are -> arith.repair.json
+sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 1 clock buffer, 0 buffers on 0 repeated nets, 18307 open inputs tied, 606 nets -> arith.def
 ```
 
 ---
@@ -1267,11 +1372,12 @@ python3 tools/synth.py \
     --flatten \
     --verbose
 
-# Place design, build its clock tree, then write the placed fabric as a DEF
-sasic place fabric/nand2_11x66.yaml your_design_mapped.json -o your_design.place.json
-sasic clock fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json -o your_design.clock.json
-sasic def   fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json \
-    --clock your_design.clock.json -o your_design.def
+# Place design, build its clock tree, repeat its widest nets, then write the placed fabric as a DEF
+sasic place  fabric/nand2_11x66.yaml your_design_mapped.json -o your_design.place.json
+sasic clock  fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json -o your_design.clock.json
+sasic repair fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json -o your_design.repair.json
+sasic def    fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json \
+    --clock your_design.clock.json --repair your_design.repair.json --tie -o your_design.def
 ```
 
 ### Fabric Specifications
@@ -1332,7 +1438,9 @@ sasic place  TILE.yaml NETLIST.json -o PLACEMENT.json \
     [--top MODULE] [--seed 1] [--effort 1000 | --seconds S]
 sasic clock  TILE.yaml NETLIST.json PLACEMENT.json -o CLOCK.json \
     [--fanout 16] [--max-skew UM] [--max-latency UM] [--buffer-delay UM] [--top MODULE]
-sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--clock CLOCK.json] [--top MODULE]
+sasic repair TILE.yaml NETLIST.json PLACEMENT.json -o REPAIR.json [--max-fanout 16] [--top MODULE]
+sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def \
+    [--clock CLOCK.json] [--repair REPAIR.json] [--tie] [--top MODULE]
 ```
 
 ---

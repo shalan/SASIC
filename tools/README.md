@@ -9,8 +9,9 @@ pins) are built and designs are placed on them by the `sasic` command, see below
 fabric.yaml ─┬─► sasic fabric ──► fabric.def (rows, cells, pins)
              └─► draw-tile.py ──► tile.png
 
-design.v ────► synth.py ──► mapped.json ──► sasic place ──► placement.json ─┬──────────────────────────────┬─► sasic def ──► placed.def
-                                                                            └─► sasic clock ──► clock.json ─┘
+design.v ────► synth.py ──► mapped.json ──► sasic place ──► placement.json ─┬────────────────────────────────┬─► sasic def --tie ──► placed.def
+                                                                            ├─► sasic clock ──► clock.json ───┤
+                                                                            └─► sasic repair ──► repair.json ─┘
 ```
 
 ## Core Tools
@@ -69,7 +70,7 @@ Per-design flags (e.g., `--sv` for SystemVerilog) are configured via the `DESIGN
 
 ---
 
-### sasic — Fabrics, Placement and Clock Tree
+### sasic — Fabrics, Placement, Clock Tree and Repair
 
 Installed with the repository (`pip install -e .`); the code is in `sasic/`.
 
@@ -94,13 +95,26 @@ sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def
   met3 tracks; `in`, `out` and `oeb` of a group are two tracks apart. A die too small to give every pin its own
   track is refused.
 
+What each cell type is, the tile file says in `cell_definitions`:
+
+| Key | Meaning |
+|-----|---------|
+| `width_sites` | The cell's width |
+| `role` | `logic` (the default): a design is mapped onto it. `clock`: kept for the clock tree. `infra`: taps, decaps, the scan gate |
+| `pins` | The signal pins: `input`, `output`, or `hi` / `lo` for the constant outputs of a tie cell |
+| `tie_off` | The level an input is held at when nothing drives it, `lo` unless given (`tie_off: { A: hi }`) |
+| `buffer` | `true` on the one cell type whose spare cells repeat nets with too many loads |
+| `max_fanout` | A lower fanout limit for a cell too weak for the general one |
+
 ```bash
 sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json --cols 10 --rows 10 \
   -o output/arith.place.json
 sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
   -o output/arith.clock.json
+sasic repair fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+  -o output/arith.repair.json
 sasic def   fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
-  --clock output/arith.clock.json -o output/arith.def
+  --clock output/arith.clock.json --repair output/arith.repair.json --tie -o output/arith.def
 ```
 
 | Flag (`place`) | Description |
@@ -144,11 +158,48 @@ of the fabric of its own type:
   them. A limit that is missed is a warning, and the tree is still written.
 - **Output.** A JSON file: for the clock pin and for each buffer used (by its fabric cell), what it drives.
 
+| Flag (`repair`) | Description |
+|------|-------------|
+| `--max-fanout` | Loads one driver sees at most before its net is repeated (default 16) |
+| `--top` | The design's module (default: the one Yosys marked as top) |
+
+`repair` cuts every net with too many loads into a tree of spare buffers, so that no driver switches more than
+it can:
+
+- **Limit.** `--max-fanout`, or the `max_fanout` of the driver's cell type in the tile file when that is lower
+  (8 for a flip-flop). The clock is left to the clock tree, and a net a tie cell holds is left as it is.
+- **Buffers.** The cells of the type marked `buffer: true` in the tile file that the placement left free. The
+  loads are grouped by where they are and each buffer goes to a free cell near its group, as for the clock tree.
+  Every load of a repaired net ends up behind the same number of buffers.
+- **Order.** The widest nets first. A net that would need more buffers than are left is reported and left.
+- **Output.** A JSON file: for each net that was cut, its pieces, each a list of `[cell, pin]` with the driver
+  first. A buffer is named by its fabric cell. The netlist and the placement are not changed.
+
+| Flag (`def`) | Description |
+|------|-------------|
+| `--clock` | The clock tree `sasic clock` wrote |
+| `--repair` | The repair `sasic repair` wrote |
+| `--tie` | Hold every input nothing drives high or low, from a tie cell of its tile |
+| `--top` | The design's module (default: the one Yosys marked as top) |
+
 `def` writes the fabric's DEF with the design's instance names on the cells it uses and a `NETS` section.
 Cells the design does not use keep their fabric names and are connected to nothing. With `--clock`, the clock
 net is cut at the tree's buffers: the pin's net keeps its name and ends at the first buffers, and each buffer
-drives a net named after the clock net and the buffer, such as `clk_T8Y5__R5_CB`. Buffers the tree does not use
-stay unconnected.
+drives a net named after the clock net and the buffer, such as `clk_T8Y5__R5_CB`. With `--repair`, each net
+the repair cut is written as its pieces, named the same way (`rst_n_T2Y5__R2_B2R`).
+
+With `--tie`, no input is left open. An input nothing drives has no defined voltage: its cell can draw current
+through both its transistors, and its output is unknown. On a fabric most cells are spare, so most inputs are
+open (18,307 of them for `arith` on 10 × 10 tiles). Each is put on a net `tie_hi_<tie cell>` or
+`tie_lo_<tie cell>`:
+
+- **Level.** `lo`, unless the cell type's `tie_off` in the tile file says `hi`. The tiles give the level each
+  cell leaks least at: a buffer's input high, an unused flip-flop held in reset with its clock low.
+- **Tie cells.** The cell types with a `hi` or `lo` pin (`conb_1`). A tie wire never leaves its tile: each input
+  goes to the nearest tie output of its tile that has room (32 inputs an output), a free output before one the
+  design already uses for a constant.
+- **Too few.** A tile whose tie cells cannot hold its open inputs is an error. `fabric_11x66` has no tie cells,
+  so nothing can be tied on it.
 
 `sasic` replaces `gen_fabric_cells_by_tile.py`, `gen_pins_yaml.py`, `check_pin_tracks.py`,
 `check_pin_overlap.py` and `place.py`. `visualize_placement.py` read `place.py`'s output and is gone with it;
