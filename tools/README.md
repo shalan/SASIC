@@ -53,7 +53,9 @@ python3 tools/synth.py -d designs/src/tt_warp.sv ...
 
 **Outputs:** `{output}_mapped.json`, `{output}_mapped.v`, `{output}_mapped.blif`
 
-**Exit codes:** 0 = success, 2 = capacity overflow, 3 = $lut detected (ABC failure)
+**Exit codes:** 0 = success, 2 = capacity overflow, 3 = $lut detected (ABC failure). A design with too many
+cells of one type still passes when the tile lets another type stand in for it and that one has room; the
+check then says `OK with stand-ins` and lists them.
 
 `synthesis.log` and `techmap_whitelist.v` are written to the directory `synth.py` runs in.
 
@@ -144,6 +146,7 @@ What each cell type is, the tile file says in `cell_definitions`:
 | `tie_off` | The level an input is held at when nothing drives it, `lo` unless given (`tie_off: { A: hi }`) |
 | `buffer` | `true` on the one cell type whose spare cells repeat nets with too many loads |
 | `max_fanout` | A lower fanout limit for a cell too weak for the general one |
+| `stands_in` | A type this cell can take the place of, with each of this cell's pins given the pin of that type it is, or `hi` / `lo` to hold it: `stands_in: { sky130_fd_sc_hd__inv_2: { A: A, B: hi, Y: Y } }` on the NAND2 |
 
 ```bash
 sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json --cols 10 --rows 10 \
@@ -180,6 +183,13 @@ cells, so give every command the same netlist file: Yosys numbers its cells anew
 
 - **Fit.** Every port of the design has to be a fabric pin of the same direction, and the fabric needs as many
   cells of each type as the design. Otherwise nothing is written and the message says what is short.
+- **Stand-ins.** A design with more cells of a type than the fabric has still fits when the tile file lets
+  another type stand in for it (`stands_in`) and that one has room. The short type gives cells away, the first
+  by name, until it is no fuller than the type that takes them. Those cells then have the stand-in's type and
+  pins, and their held inputs are on a constant net of the design (`stand_in_hi`, from a tie cell `stand_in_tie`
+  added to it, when it has none), which `def --tie` holds tile by tile. The summary line says how many went
+  where ("253 inv_2 on nand2_2 cells"), and the placement records them under `stand_ins`, so every later command
+  sees the design as it was placed. A design that fits as it is gets none.
 - **Start.** Cells are taken breadth first from the pins inwards, each to the free fabric cell nearest what it
   is already connected to.
 - **Annealing.** Moves and swaps inside a window of tiles that shrinks as fewer are accepted, on VPR's

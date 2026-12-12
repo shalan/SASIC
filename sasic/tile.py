@@ -19,6 +19,12 @@ say how the type is used when a placed design is made fit to build:
     buffer: true         spare cells of this type repeat nets with too many loads (one type of a tile at most)
     max_fanout: 8        a cell of this type drives no more loads than this before its net is repeated
 
+A logic cell can also be said to stand in for another type, for the designs that need more cells of that type
+than the fabric has (see standin.py). Each of its inputs is given the pin of the other type that it takes the
+place of, or the level it is held at; each output it uses, the output it takes the place of::
+
+    sky130_fd_sc_hd__nand2_2: { ..., stands_in: { sky130_fd_sc_hd__inv_2: { A: A, B: hi, Y: Y } } }
+
 The power grid has a rail along every row boundary, straps at the same places in every tile, and two rings around
 the cells of the whole fabric. Distances are in microns, and a strap is placed by its
 centre, measured from the tile's lower left corner::
@@ -61,6 +67,8 @@ class CellType:
     tie_off: dict[str, str] = field(default_factory=dict)  # input -> hi or lo, for the inputs not held lo
     buffer: bool = False  # spare cells of this type repeat nets with too many loads
     max_fanout: int | None = None  # loads a cell of this type drives at most, when fewer than the general limit
+    # the types this one can stand in for: type -> {a pin of this cell: the pin of that type it is, or hi or lo}
+    stands_in: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def inputs(self) -> dict[str, str]:
@@ -293,6 +301,38 @@ def _power(doc, path: str, dbu: int, tile_w: int, tile_h: int) -> Power | None:
                  _names(pins, "ground", "power.pins.", path), rail_layer, rail_width, vertical, horizontal, ring)
 
 
+def _stand_in(ct: CellType, other: str, celltypes: dict[str, CellType], path: str) -> None:
+    """TileError unless ct, wired as its stands_in says, has every pin of the other type and no input left open"""
+    where = f"cell_definitions.{ct.name}.stands_in.{other}"
+    if other not in celltypes or other == ct.name:
+        raise TileError(f"{path}: {where}: {other} is not another cell type in cell_definitions")
+    them = celltypes[other]
+    signal = lambda t: all(kind in ("input", "output") for kind in t.pins.values())
+    if ct.role != "logic" or them.role != "logic" or not signal(ct) or not signal(them):
+        raise TileError(f"{path}: {where}: both have to be logic cells with input and output pins only")
+    taken = []
+    for pin, kind in ct.pins.items():
+        to = ct.stands_in[other].get(pin)
+        if to is None and kind == "output":
+            continue                      # an output nothing needs
+        if to is None:
+            raise TileError(f"{path}: {where} leaves the input {pin} out: give it a pin of {other}, or hi or lo")
+        if to in LEVELS and kind == "input":
+            continue
+        if them.pins.get(to) != kind:
+            raise TileError(f"{path}: {where}.{pin}: {to} is not an {kind} of {other}"
+                            + (", nor hi or lo" if kind == "input" else ""))
+        taken.append(to)
+    stray = sorted(set(ct.stands_in[other]) - set(ct.pins))
+    if stray:
+        raise TileError(f"{path}: {where} names {stray[0]}, which is not a pin of {ct.name}")
+    for pin, kind in them.pins.items():
+        if pin not in taken:
+            raise TileError(f"{path}: {where}: no pin stands for {other}'s {kind} {pin}")
+        if kind == "output" and taken.count(pin) > 1:
+            raise TileError(f"{path}: {where}: more than one output stands for {other}'s {pin}")
+
+
 def load_tile(path: str) -> Tile:
     """The tile a YAML file describes. Raises TileError for a file that is not a tile description; geometry
     mistakes inside a well-formed one are reported by Tile.problems()."""
@@ -342,7 +382,14 @@ def load_tile(path: str) -> Tile:
         max_fanout = d.get("max_fanout")
         if max_fanout is not None and (isinstance(max_fanout, bool) or not isinstance(max_fanout, int) or max_fanout < 2):
             raise TileError(f"{path}: {where}max_fanout must be a whole number of at least 2, not {max_fanout!r}")
-        celltypes[name] = CellType(name, width, role, pins, tie_off, buffer, max_fanout)
+        stands_in = d.get("stands_in", {})
+        if not isinstance(stands_in, dict) or any(not isinstance(m, dict) for m in stands_in.values()):
+            raise TileError(f"{path}: {where}stands_in must map a cell type to this cell's pins, not {stands_in!r}")
+        stands_in = {str(t): {str(k): str(v) for k, v in m.items()} for t, m in stands_in.items()}
+        celltypes[name] = CellType(name, width, role, pins, tie_off, buffer, max_fanout, stands_in)
+    for ct in celltypes.values():
+        for other in ct.stands_in:
+            _stand_in(ct, other, celltypes, path)
     buffers = sorted(name for name, ct in celltypes.items() if ct.buffer)
     if len(buffers) > 1:
         raise TileError(f"{path}: cell_definitions marks {len(buffers)} cell types as buffer "

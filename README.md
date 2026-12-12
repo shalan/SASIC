@@ -196,6 +196,12 @@ A first placement puts each cell near what it connects to; simulated annealing t
 (`--effort` moves per cell, 1000 by default). The same inputs, `--seed` and `--effort` give the same placement
 again. A design the fabric has too few cells for is refused, with what is short.
 
+A design seldom wants the fabric's cell types in the proportion the tile has them: on `nand2_11x66` most run out
+of inverters with NAND gates to spare. The tile file can say that one type stands in for another
+(`stands_in`: a NAND gate with one input held high is an inverter), and `sasic place` then puts the cells the
+fabric is short of on those, evenly, and says how many. The 6502 goes on 7 × 7 tiles this way, where its 933
+inverters alone needed 8 × 8. A design that fits as it is gets no stand-ins.
+
 The clock tree takes the clock from its pin to every flip-flop through the same number of the fabric's clock
 buffers, none driving more than `--fanout` loads (16 by default). With `--clock`, the DEF has the clock net cut
 at those buffers; without it, the clock is one net from the pin to every flip-flop.

@@ -35,7 +35,8 @@ from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
 from .hold import MAX_PAD, PER_BUFFER, pad_hold, read_hold, read_slacks, write_hold
 from .netlist import load_netlist
 from .pins import plan
-from .place import MOVES_PER_CELL, anneal, constructive, read_placement, wirelength, write_placement
+from .place import MOVES_PER_CELL, anneal, constructive, fit, read_placement, wirelength, write_placement
+from .standin import summary
 from .power import build_grid, grid_problems
 from .repair import CONSTANT, MAX_FANOUT, buffer_nets, free_buffers, read_repair, write_repair
 from .tie import far_constants, open_inputs
@@ -115,13 +116,17 @@ def cmd_place(a) -> int:
     if a.effort < 0 or (a.seconds is not None and a.seconds < 0):
         raise ValueError("--effort and --seconds cannot be negative")
     started = time.time()
+    design = netlist
+    netlist, stand_ins = fit(fabric, pins, design)
     start = constructive(fabric, pins, netlist)
     moves = None if a.seconds is not None else a.effort * len(netlist.cells)
     pl = anneal(fabric, pins, netlist, start, seed=a.seed, moves=moves, seconds=a.seconds)
-    write_placement(a.out, fabric, netlist, pl)
+    write_placement(a.out, fabric, netlist, pl, stand_ins)
     mm = 1000 * tile.dbu
     budget = f"{a.seconds:g} s of annealing" if a.seconds is not None else f"{moves} moves"
-    print(f"{netlist.name} on {fabric.name}: {len(pl)} cells placed, "
+    short = lambda typ: typ.rsplit("__", 1)[-1]
+    moved = "".join(f"{n} {short(was)} on {short(typ)} cells, " for n, was, typ in summary(design, stand_ins))
+    print(f"{netlist.name} on {fabric.name}: {len(pl)} cells placed, {moved}"
           f"wirelength {wirelength(fabric, pins, netlist, pl) / mm:.2f} mm "
           f"({wirelength(fabric, pins, netlist, start) / mm:.2f} mm before annealing), "
           f"{budget}, {time.time() - started:.1f} s -> {a.out}")
@@ -142,7 +147,7 @@ def _um(v, tile) -> int | None:
 def cmd_clock(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
-    fabric, pl = read_placement(a.placement, tile, netlist)
+    fabric, netlist, pl = read_placement(a.placement, tile, netlist)
     pins = plan(fabric.die_w, fabric.die_h)
     spec = clock_spec(pins, fanout=a.fanout, bufdelay=_um(a.buffer_delay, tile),
                       max_skew=_um(a.max_skew, tile), max_latency=_um(a.max_latency, tile))
@@ -171,7 +176,7 @@ SHOWN = 5
 def cmd_repair(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
-    fabric, pl = read_placement(a.placement, tile, netlist)
+    fabric, netlist, pl = read_placement(a.placement, tile, netlist)
     pins = plan(fabric.die_w, fabric.die_h)
     free = len(free_buffers(fabric, pl))
     repair, report = buffer_nets(fabric, pins, netlist, pl, a.max_fanout)
@@ -194,7 +199,7 @@ def cmd_repair(a) -> int:
 def cmd_hold(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
-    fabric, pl = read_placement(a.placement, tile, netlist)
+    fabric, netlist, pl = read_placement(a.placement, tile, netlist)
     pins = plan(fabric.die_w, fabric.die_h)
     repair = read_repair(a.repair, fabric, pins, netlist, pl) if a.repair else None
     slacks = read_slacks(a.slacks)
@@ -219,7 +224,7 @@ def cmd_hold(a) -> int:
 def cmd_draw(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
-    fabric, pl = read_placement(a.placement, tile, netlist)
+    fabric, netlist, pl = read_placement(a.placement, tile, netlist)
     pins = plan(fabric.die_w, fabric.die_h)
     clock = read_tree(a.clock, layout(fabric, pins), netlist, pl, pins) if a.clock else None
     repair = read_repair(a.repair, fabric, pins, netlist, pl) if a.repair else None
@@ -239,7 +244,7 @@ def cmd_draw(a) -> int:
 def cmd_def(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
-    fabric, pl = read_placement(a.placement, tile, netlist)
+    fabric, netlist, pl = read_placement(a.placement, tile, netlist)
     pins = plan(fabric.die_w, fabric.die_h)
     clock = read_tree(a.clock, layout(fabric, pins), netlist, pl, pins) if a.clock else None
     repair = read_repair(a.repair, fabric, pins, netlist, pl) if a.repair else None

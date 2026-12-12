@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import re
 import unittest
 
 from sasic.fabric import build_fabric
@@ -172,6 +173,9 @@ class RepairTest(unittest.TestCase):
             buffer_nets(self.f, self.pins, self.n, self.pl, 1)
         with open(NAND2) as fh:
             text = fh.read()
+        # without the stand-in that names the inverter's pins, so that taking them away leaves a tile that loads
+        text, n = re.subn(r",\n +stands_in: \{[^\n]*\} \}", " }", text)
+        self.assertEqual(n, 1)
         for change, message in (
                 ("buffer: true, ", r"small.yaml: no cell type is marked buffer: true"),
                 ("pins: { A: input, Y: output }", rf"small.yaml: cell_definitions.{INV} needs pins")):

@@ -192,7 +192,7 @@ class PlaceTest(unittest.TestCase):
             self.assertEqual(doc["design"], "sasic_top")
             self.assertEqual(doc["fabric"], {"tile": "nand2_11x66", "cols": 3, "rows": 3,
                                              "margin_sites": 10, "margin_rows": 2})
-            fabric, pl = read_placement(path, tile, self.n)
+            fabric, _, pl = read_placement(path, tile, self.n)
             self.assertEqual((fabric, pl), (self.f, self.start))
 
             with self.assertRaisesRegex(PlacementError, f"^{path}: made for the tile nand2_11x66, not fabric_11x66$"):

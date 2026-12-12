@@ -23,10 +23,16 @@ fabric_layout:
 # tie_off: the level an input is held at when nothing drives it, lo unless given. The levels are the ones each
 # cell leaks least at when hot (sky130_fd_sc_hd at 100 C).
 # buffer: spare cells of this type repeat nets with too many loads. max_fanout: a lower limit for a weak driver.
+# stands_in: a type this cell can take the place of, for designs with more cells of that type than the fabric
+# has: each of this cell's pins is given the pin of that type it is, or the level it is held at.
 cell_definitions:
-  sky130_fd_sc_hd__nand2_2:      { width_sites: 5, pins: { A: input, B: input, Y: output } }
-  sky130_fd_sc_hd__nand3_2:      { width_sites: 8, pins: { A: input, B: input, C: input, Y: output } }
-  sky130_fd_sc_hd__nor2_2:       { width_sites: 5, pins: { A: input, B: input, Y: output }, tie_off: { A: hi, B: hi } }
+  sky130_fd_sc_hd__nand2_2:      { width_sites: 5, pins: { A: input, B: input, Y: output },
+                                   stands_in: { sky130_fd_sc_hd__inv_2: { A: A, B: hi, Y: Y } } }
+  sky130_fd_sc_hd__nand3_2:      { width_sites: 8, pins: { A: input, B: input, C: input, Y: output },
+                                   stands_in: { sky130_fd_sc_hd__nand2_2: { A: A, B: B, C: hi, Y: Y },
+                                                sky130_fd_sc_hd__inv_2: { A: A, B: hi, C: hi, Y: Y } } }
+  sky130_fd_sc_hd__nor2_2:       { width_sites: 5, pins: { A: input, B: input, Y: output }, tie_off: { A: hi, B: hi },
+                                   stands_in: { sky130_fd_sc_hd__inv_2: { A: A, B: lo, Y: Y } } }
   sky130_fd_sc_hd__and2_1:       { width_sites: 5, role: infra, pins: { A: input, B: input, X: output } }
   sky130_fd_sc_hd__clkbuf_4:     { width_sites: 6, role: clock, pins: { A: input, X: output }, tie_off: { A: hi } }
   # an unused flip-flop is held in reset with its clock low
