@@ -1149,8 +1149,27 @@ are the fabric's, unchanged.
 
 ### 5.2 Placement Visualization
 
-`sasic` draws no picture of a placement yet. The placed DEF is an ordinary one: OpenROAD reads it once the
-technology and cell LEFs are loaded.
+`sasic draw` writes a picture of the placed design as an SVG, which any browser opens:
+
+```bash
+sasic draw fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json output/6502.place.json \
+    --clock output/6502.clock.json --repair output/6502.repair.json -o output/6502.svg
+```
+
+![The 6502 placed on a 10 by 10 fabric, with its clock tree](placement_6502.svg)
+
+Each tile is a grey field, and the cells the design is on stand out on it; the cells left free are not drawn one
+by one. With `--clock` the clock tree is drawn as a line from each driver to what it drives, with its buffers;
+`--repair` and `--hold` add the buffers each took. The pins the design uses are marked on the edge of the die.
+Pointing at a cell or a pin shows its name, and the legend counts what is drawn. `make place` draws the
+picture as `output/<design>.svg`.
+
+What to look for: cells of one design far from the rest (a type the nearby tiles ran out of, or a buffer that
+sits by the pin it drives), tiles that are full while their neighbours are empty, and clock buffers far from
+the flip-flops they drive.
+
+The placed DEF is an ordinary one too: OpenROAD and KLayout read it once the technology and cell LEFs are
+loaded.
 
 ### 5.3 Export to GDS (Optional)
 
