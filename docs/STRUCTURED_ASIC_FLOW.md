@@ -238,6 +238,8 @@ file says which is which).
   into 12, the middle division being left to `rst_n` (top) and `clk` (bottom).
 - Every pin is on a routing track: met2 tracks (0.46 µm pitch) on the top and bottom, met3 tracks (0.68 µm
   pitch) on the sides. `in`, `out` and `oeb` of a group are two tracks apart with `out` in the middle.
+- A pin is a strip from the die's edge inwards, 0.28 × 0.6 µm on met2 and 0.3 × 0.8 µm on met3: each has at
+  least the least area its layer allows (0.0676 and 0.24 µm²), so a pin no wire is routed to is still legal.
 - `in_*`, `clk` and `rst_n` are inputs, `out_*` and `oeb_*` outputs; `clk` is marked `USE CLOCK`.
 - A die too small to give every pin a track of its own is refused with a message naming the two pins.
 

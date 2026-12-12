@@ -1,6 +1,7 @@
 import unittest
 
-from sasic.pins import SKY130_HD_HORIZONTAL, SKY130_HD_VERTICAL, plan
+from sasic.pins import SKY130_HD_HORIZONTAL, SKY130_HD_VERTICAL, Track, plan
+from sasic.tech import AREA
 
 # the die of a 10 x 10 fabric of the 66 x 11 tile with the default margin
 W, H = 312800, 310080
@@ -62,11 +63,26 @@ class PinsTest(unittest.TestCase):
         shape = lambda n: self.pins[n].rect
         self.assertEqual(shape("clk"), (-140, 0, 140, 600))
         self.assertEqual(shape("rst_n"), (-140, -600, 140, 0))
-        self.assertEqual(shape("in_0"), (0, -150, 600, 150))
-        self.assertEqual(shape("in_20"), (-600, -150, 0, 150))
+        self.assertEqual(shape("in_0"), (0, -150, 800, 150))
+        self.assertEqual(shape("in_20"), (-800, -150, 0, 150))
         for p in self.pins.values():
             x0, y0, x1, y1 = p.rect
             self.assertTrue(0 <= p.x + x0 and p.x + x1 <= W and 0 <= p.y + y0 and p.y + y1 <= H, p.name)
+
+    def test_shapes_have_their_layers_least_area(self):
+        # a pin nothing is routed to is all the metal its net has
+        for p in self.pins.values():
+            x0, y0, x1, y1 = p.rect
+            self.assertGreaterEqual((x1 - x0) * (y1 - y0), AREA[p.layer], p.name)
+        # met3 asks for 0.24 um2, which a pin 0.3 um wide has when it is 0.8 um deep
+        self.assertEqual(SKY130_HD_HORIZONTAL.width * SKY130_HD_HORIZONTAL.depth, AREA["met3"])
+        short = Track("met3", pitch=680, offset=340, width=300, depth=600)
+        with self.assertRaisesRegex(ValueError, "a pin of 300 by 600 on met3 is under the layer's least area: "
+                                                "at that width it has to be 800 deep"):
+            plan(W, H, horizontal=short)
+        with self.assertRaisesRegex(ValueError, "a pin of 140 by 400 on met2 is under the layer's least area: "
+                                                "at that width it has to be 483 deep"):
+            plan(W, H, vertical=Track("met2", pitch=460, offset=230, width=140, depth=400))
 
     def test_other_die_sizes(self):
         # a 1 x 1 fabric still has room; pins stay on track and apart

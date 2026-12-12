@@ -95,7 +95,8 @@ or has its two nets too close. `fabric` writes one DEF:
 - **Pins** follow the `sasic_top` interface: groups 0–9 on the left edge (bottom to top), 10–19 on the top
   (left to right), 20–29 on the right (top to bottom), 30–39 on the bottom (right to left), `clk` in the middle
   of the bottom edge and `rst_n` in the middle of the top. Top and bottom pins are on met2 tracks, side pins on
-  met3 tracks; `in`, `out` and `oeb` of a group are two tracks apart. A die too small to give every pin its own
+  met3 tracks; `in`, `out` and `oeb` of a group are two tracks apart. A pin is 0.28 × 0.6 µm on met2 and
+  0.3 × 0.8 µm on met3, the least area its layer allows or more. A die too small to give every pin its own
   track is refused.
 - **Power grid**, when the tile file has a `power` section: the vias it uses (`VIAS`), a `VPWR` and a `VGND` pin
   on its top layer, and both nets in `SPECIALNETS`, on every cell's supply pins and with all of the grid's metal.
