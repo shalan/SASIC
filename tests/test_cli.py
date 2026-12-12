@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from sasic.clock import build_clock, clock_spec, drives, layout, read_tree
-from sasic.defout import design_nets, fabric_def, placed_def
+from sasic.defout import _instance, design_nets, fabric_def, placed_def
 from sasic.draw import placement_svg
 from sasic.fabric import build_fabric
 from sasic.hold import read_hold
@@ -216,7 +216,7 @@ class CliTest(unittest.TestCase):
             self.assertRegex(out, r"^sasic_top on nand2_11x66_3x3: 69 cells placed, wirelength \d+\.\d\d mm "
                                   r"\(\d+\.\d\d mm before annealing\), 6900 moves, \d+\.\d s -> " + re.escape(placement))
             tile, n = load_tile(NAND2), load_netlist(design)
-            f, pl = read_placement(placement, tile, n)
+            f, _, pl = read_placement(placement, tile, n)
             pins = plan(f.die_w, f.die_h)
             self.assertEqual(f"{wirelength(f, pins, n, pl) / 1e6:.2f}", re.search(r"wirelength (\S+) mm", out).group(1))
             self.assertLess(wirelength(f, pins, n, pl), wirelength(f, pins, n, constructive(f, pins, n)))
@@ -238,7 +238,7 @@ class CliTest(unittest.TestCase):
             # --effort 0 keeps the first placement, --seconds stops at the clock
             rc, out, err = sasic("place", "fabric/nand2_11x66.yaml", design, *size, "--effort", "0", "-o", again)
             self.assertEqual((rc, err), (0, ""))
-            self.assertEqual(read_placement(again, tile, n)[1], constructive(f, pins, n))
+            self.assertEqual(read_placement(again, tile, n)[2], constructive(f, pins, n))
             rc, out, err = sasic("place", "fabric/nand2_11x66.yaml", design, *size, "--seconds", "0.2", "-o", again)
             self.assertEqual((rc, err), (0, ""))
             self.assertIn(", 0.2 s of annealing, ", out)
@@ -254,7 +254,7 @@ class CliTest(unittest.TestCase):
             self.assertRegex(out, r"^sasic_top on nand2_11x66_3x3: clock clk to 30 cells through \d+ buffers in 2 levels, "
                                   r"wire \d+\.\d\d mm, latency \d+\.\d um, skew \d+\.\d um -> " + re.escape(clock))
             t, n = load_tile(NAND2), load_netlist(design)
-            f, pl = read_placement(placement, t, n)
+            f, _, pl = read_placement(placement, t, n)
             pins = plan(f.die_w, f.die_h)
             spec, tree = read_tree(clock, layout(f, pins), n, pl, pins)
             self.assertEqual(spec.fanout, 4)
@@ -306,7 +306,7 @@ class CliTest(unittest.TestCase):
             self.assertEqual(out, "sasic_top on nand2_11x66_3x3: 1 net over the fanout limit of 16, 1 repeated through "
                                   f"2 of the 41 free buffers -> {repair}\n")
             t, n = load_tile(NAND2), load_netlist(design)
-            f, pl = read_placement(placement, t, n)
+            f, _, pl = read_placement(placement, t, n)
             pins = plan(f.die_w, f.die_h)
             rep = read_repair(repair, f, pins, n, pl)
             self.assertEqual((rep.max_fanout, list(rep.nets), len(rep.buffers(n))), (16, ["rst_n"], 2))
@@ -375,7 +375,7 @@ class CliTest(unittest.TestCase):
             rc, out, err = sasic("def", mixed_tile, small, _mixed(d), "--tie", "-o", out_def)
             self.assertEqual((rc, err), (0, ""))
             m, mn = load_tile(os.path.join(ROOT, mixed_tile)), load_netlist(small)
-            mf, mpl = read_placement(os.path.join(d, "mixed.json"), m, mn)
+            mf, _, mpl = read_placement(os.path.join(d, "mixed.json"), m, mn)
             self.assertIn(f", {len(open_inputs(mf, mpl, mn.nets))} open inputs tied, ", out)
             with open(out_def) as fh:
                 self.assertEqual(fh.read(), placed_def(mf, plan(mf.die_w, mf.die_h), mn, mpl, tie=True))
@@ -417,8 +417,8 @@ class CliTest(unittest.TestCase):
             self.assertRegex(out, r"^sasic_top on nand2_11x66_2x2: 69 cells placed, ")
             sasic("place", tile, design, "--cols", "2", "--rows", "2", "--effort", "5", "-o", b)
             t = load_tile(NAND2)
-            _, pa = read_placement(a, t, load_netlist(verilog))
-            _, pb = read_placement(b, t, load_netlist(design))
+            _, _, pa = read_placement(a, t, load_netlist(verilog))
+            _, _, pb = read_placement(b, t, load_netlist(design))
             # the same cells, each on a cell of its type; where exactly depends on the order the file lists them in
             self.assertEqual(set(pa), set(pb))
             out_def = os.path.join(d, "v.def")
@@ -446,7 +446,7 @@ class CliTest(unittest.TestCase):
             rc, out, err = sasic("def", "fabric/nand2_11x66.yaml", design, placement, "--tie", "-o", out_def)
             self.assertEqual((rc, err), (0, ""))
             t, n = load_tile(NAND2), load_netlist(design)
-            f, pl = read_placement(placement, t, n)
+            f, _, pl = read_placement(placement, t, n)
             far = far_constants(f, pl, n.nets)
             self.assertTrue(0 < len(far) <= 20)
             self.assertRegex(out, rf" open inputs tied, {len(far)} loads? of constants tied in (its own tile|their own tiles), ")
@@ -455,14 +455,44 @@ class CliTest(unittest.TestCase):
             zero = [l for l in text.splitlines() if l.startswith("- zero ")][0]
             self.assertEqual(zero.count("("), 1 + 20 - len(far))
 
+    def test_a_design_with_more_inverters_than_the_fabric(self):
+        design = random_design(60, flops=5)            # 20 inverters, and one tile has 19
+        t = load_tile(NAND2)
+        with tempfile.TemporaryDirectory() as d:
+            f = lambda name: os.path.join(d, name)
+            rc, out, err = sasic("place", "fabric/nand2_11x66.yaml", design, "--cols", "1", "--rows", "1",
+                                 "--effort", "20", "-o", f("p.json"))
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"^sasic_top on nand2_11x66_1x1: 70 cells placed, 6 inv_2 on nand2_2 cells, wirelength ")
+            n = load_netlist(design)
+            fabric, placed, pl = read_placement(f("p.json"), t, n)
+            moved = sorted(inst for inst in n.cells if placed.cells[inst] != n.cells[inst])
+            self.assertEqual(len(moved), 6)
+            self.assertEqual(len(pl), 70)              # the 69 cells of the design and the tie cell for the stand-ins
+            # every later step reads the design the same way
+            for args in (("clock", "-o", f("c.json")), ("repair", "-o", f("r.json")),
+                         ("draw", "--clock", f("c.json"), "--repair", f("r.json"), "-o", f("p.svg")),
+                         ("def", "--clock", f("c.json"), "--repair", f("r.json"), "--tie", "-o", f("p.def"))):
+                rc, out, err = sasic(args[0], "fabric/nand2_11x66.yaml", design, f("p.json"), *args[1:])
+                self.assertEqual((rc, err), (0, ""), args)
+            self.assertRegex(out, r"145 cells, 70 of them the design's")
+            with open(f("p.def")) as fh:
+                text = fh.read()
+            for inst in moved:
+                self.assertRegex(text, rf"- {re.escape(_instance(inst))} \S+nand2_2 \+ FIXED")
+                self.assertEqual(len(re.findall(rf"\( {re.escape(_instance(inst))} B \)", text)), 1)
+
     def test_place_and_def_errors(self):
         design = random_design(60, flops=5)
         with tempfile.TemporaryDirectory() as d:
             placement, out_def = os.path.join(d, "p.json"), os.path.join(d, "p.def")
             tile = "fabric/nand2_11x66.yaml"
             for args, message in (
-                (("place", tile, design, "--cols", "1", "--rows", "1", "-o", placement),
-                 r"sasic: sasic_top does not fit on nand2_11x66_1x1: it needs 20 \S+inv_2 \(the fabric has 19\)"),
+                (("place", tile, random_design(60, flops=9), "--cols", "1", "--rows", "1", "-o", placement),
+                 r"sasic: sasic_top does not fit on nand2_11x66_1x1: it needs 9 \S+dfbbp_1 \(the fabric has 8\)$"),
+                (("place", tile, random_design(120), "--cols", "1", "--rows", "1", "-o", placement),
+                 r"sasic: sasic_top does not fit on nand2_11x66_1x1: it needs 43 \S+inv_2 \(the fabric has 19\), 77 "
+                 r"\S+nand2_2 \(the fabric has 66\); the cells that can stand in have no room for the rest either$"),
                 (("place", tile, "nowhere.json", "-o", placement), "sasic: nowhere.json: No such file or directory"),
                 (("place", tile, tile, "-o", placement), f"sasic: {tile}: not JSON "),
                 (("place", tile, design, "--top", "cpu", "-o", placement), f"sasic: {design}: no module cpu, it has "),

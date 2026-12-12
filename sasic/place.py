@@ -1,5 +1,8 @@
 """Placement: every cell of a design on a free fabric cell of its own type.
 
+A design with more cells of a type than the fabric has is placed with some of them on stand-ins, where the tile
+allows it (standin.py): ``fit`` gives the design as it goes on the fabric.
+
 The fabric's cells do not move, so placing a design is choosing, for each of its cells, the logic cell of the fabric
 that stands for it. A constructive pass gives a start: cells are taken breadth first from the pins inwards, each to
 the free fabric cell nearest what it is already connected to. Simulated annealing (sa.py) then shortens the total
@@ -21,6 +24,7 @@ from . import sa
 from .fabric import Cell, Fabric, build_fabric
 from .netlist import Netlist
 from .pins import Pin
+from .standin import StandInError, choose, offers, with_stand_ins
 from .tile import Tile
 
 # moves the annealer makes for every cell of the design, unless told otherwise
@@ -53,8 +57,8 @@ def capacity(fabric: Fabric, netlist: Netlist) -> list[tuple[str, int, int]]:
     return [(typ, need.get(typ, 0), have.get(typ, 0)) for typ in sorted(set(need) | set(have))]
 
 
-def check_fit(fabric: Fabric, pins: list[Pin], netlist: Netlist) -> None:
-    """PlacementError unless the fabric has a pin for every port of the design and a cell for every one of its cells."""
+def check_ports(pins: list[Pin], netlist: Netlist) -> None:
+    """PlacementError unless the fabric has a pin for every port of the design."""
     by_name = {p.name: p for p in pins}
     for port, direction in netlist.ports.items():
         if port not in by_name:
@@ -62,9 +66,35 @@ def check_fit(fabric: Fabric, pins: list[Pin], netlist: Netlist) -> None:
         if by_name[port].direction != direction:
             raise PlacementError(f"{netlist.name}'s port {port} is an {direction.lower()}, "
                                  f"the fabric's pin {port} an {by_name[port].direction.lower()}")
+
+
+def check_fit(fabric: Fabric, pins: list[Pin], netlist: Netlist) -> None:
+    """PlacementError unless the fabric has a pin for every port of the design and a cell for every one of its cells."""
+    check_ports(pins, netlist)
     short = [f"{need} {typ} (the fabric has {have})" for typ, need, have in capacity(fabric, netlist) if need > have]
     if short:
         raise PlacementError(f"{netlist.name} does not fit on {fabric.name}: it needs " + ", ".join(short))
+
+
+def fit(fabric: Fabric, pins: list[Pin], netlist: Netlist) -> tuple[Netlist, dict[str, str]]:
+    """The design as it goes on the fabric, and the cells of it that are on stand-ins (instance -> the stand-in's
+    type): the design itself and none when the fabric has a cell of its own type for every cell. PlacementError
+    when it does not fit, stand-ins or not."""
+    check_ports(pins, netlist)
+    chosen = choose(fabric, netlist)
+    design = netlist
+    if chosen:
+        netlist = with_stand_ins(fabric.tile, design, chosen)
+    over = {typ for typ, need, have in capacity(fabric, netlist) if need > have}
+    # what is said to be missing is counted in the design as it came: the types it has too many of even so
+    short = [f"{need} {typ} (the fabric has {have})" for typ, need, have in capacity(fabric, design)
+             if need > have and typ in over]
+    if short:
+        more = "; the cells that can stand in have no room for the rest either"
+        raise PlacementError(f"{design.name} does not fit on {fabric.name}: it needs " + ", ".join(short)
+                             + (more if over & set(offers(fabric.tile)) else ""))
+    check_fit(fabric, pins, netlist)
+    return netlist, chosen
 
 
 def _objects(terms) -> list[tuple[str | None, str | None]]:
@@ -264,34 +294,44 @@ def check_placement(fabric: Fabric, netlist: Netlist, pl: dict[str, str]) -> lis
     return errs
 
 
-def write_placement(path: str, fabric: Fabric, netlist: Netlist, pl: dict[str, str]) -> None:
-    """The placement as JSON, with the fabric it was made for so that later steps rebuild the same one."""
+def write_placement(path: str, fabric: Fabric, netlist: Netlist, pl: dict[str, str],
+                    stand_ins: dict[str, str] | None = None) -> None:
+    """The placement as JSON, with the fabric it was made for so that later steps rebuild the same one, and the
+    cells that are on stand-ins (see ``fit``) so that they read the design the same way."""
     t = fabric.tile
     doc = {"design": netlist.name,
            "fabric": {"tile": t.name, "cols": fabric.cols, "rows": fabric.rows,
                       "margin_sites": fabric.origin_x // t.site_w, "margin_rows": fabric.origin_y // t.site_h},
            "cells": {inst: pl[inst] for inst in sorted(pl)}}
+    if stand_ins:
+        doc["stand_ins"] = {inst: stand_ins[inst] for inst in sorted(stand_ins)}
     with open(path, "w") as f:
         json.dump(doc, f, indent=1)
         f.write("\n")
 
 
-def read_placement(path: str, tile: Tile, netlist: Netlist) -> tuple[Fabric, dict[str, str]]:
-    """The fabric a placement file was made for and the placement, checked against the tile and the design."""
+def read_placement(path: str, tile: Tile, netlist: Netlist) -> tuple[Fabric, Netlist, dict[str, str]]:
+    """The fabric a placement file was made for, the design as it was placed (with the stand-ins the file
+    records, see ``fit``) and the placement, checked against the tile and the design."""
     with open(path) as f:
         try:
             doc = json.load(f)
             fab, pl = doc["fabric"], doc["cells"]
             size = [fab[k] for k in ("cols", "rows", "margin_sites", "margin_rows")]
             made_for = fab["tile"]
-        except (json.JSONDecodeError, KeyError, TypeError) as e:
+            stand_ins = dict(doc.get("stand_ins", {}))
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
             raise PlacementError(f"{path}: not a placement written by sasic place ({e!r})") from None
     if made_for != tile.name:
         raise PlacementError(f"{path}: made for the tile {made_for}, not {tile.name}")
     fabric = build_fabric(tile, size[0], size[1], margin_sites=size[2], margin_rows=size[3])
+    try:
+        netlist = with_stand_ins(tile, netlist, stand_ins)
+    except StandInError as e:
+        raise PlacementError(f"{path}: {e}") from None
     errs = check_placement(fabric, netlist, pl)
     if errs:
         more = f", and {len(errs) - 3} more" if len(errs) > 3 else ""
         raise PlacementError(f"{path}: not a placement of {netlist.name} on {fabric.name}: "
                              + "; ".join(errs[:3]) + more)
-    return fabric, pl
+    return fabric, netlist, pl

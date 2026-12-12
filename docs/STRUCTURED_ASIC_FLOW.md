@@ -150,6 +150,7 @@ cell_definitions:
 | `tie_off` | The level an input is held at when nothing drives it, `lo` unless given (section 4.10) |
 | `buffer` | `true` on the one cell type whose spare cells repeat wide nets and pad hold paths (sections 4.9, 4.11) |
 | `max_fanout` | A lower fanout limit for a weak driver: 8 on the flip-flop |
+| `stands_in` | A type this cell can take the place of when a design has more cells of that type than the fabric: each of this cell's pins with the pin of that type it is, or the level it is held at (section 4.3) |
 
 #### The power grid
 
@@ -717,10 +718,14 @@ The capacity is that of the fabric the tile file describes, 32 × 32 tiles. A sm
 (`sasic place --cols --rows`) has proportionally less, and `sasic place` checks the design against the fabric it
 is given.
 
+A design with too many cells of one type still fits when the tile lets another type stand in for it and that
+one has room (section 4.3). The check then ends with `Capacity check: OK with stand-ins` and the cells
+`sasic place` will move, and the exit code is 0.
+
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | Synthesized, and it fits |
-| 2 | Synthesized, but it needs more cells of some type than the fabric has |
+| 0 | Synthesized, and it fits (with stand-ins, if it says so) |
+| 2 | Synthesized, but it needs more cells of some type than the fabric has, stand-ins counted |
 | 3 | `$lut` cells are left: ABC could not map the logic |
 | other | Yosys failed; see `synthesis.log` |
 
@@ -784,7 +789,8 @@ fabric stands for it:
 
 1. `sasic place` reads the mapped netlist (the `*_mapped.json` of `synth.py`, or a structural Verilog file) and
    builds the fabric from the tile description.
-2. It checks that the design fits: a fabric pin for every port, a fabric cell for every cell.
+2. It checks that the design fits: a fabric pin for every port, a fabric cell for every cell. Cells of a type
+   the fabric is short of go on stand-ins, where the tile has them (section 4.3).
 3. It makes a first placement, then shortens the wires by simulated annealing.
 4. It writes the placement: which fabric cell each cell of the design is on.
 5. `sasic clock` builds the clock tree from the fabric's clock buffers (section 4.8).
@@ -840,6 +846,32 @@ wires are the clock tree's.
 when that is more. A design is spread rather than packed into the tiles nearest its pins, where its wires
 could not all be routed.
 
+**Stand-ins.** A fabric has a fixed number of cells of each type, and a design seldom wants them in the same
+proportion: on `nand2_11x66` most designs run out of inverters while NAND gates are left over. A NAND gate with
+one input held high is an inverter, and the tile file says so:
+
+```yaml
+sky130_fd_sc_hd__nand2_2: { width_sites: 5, pins: { A: input, B: input, Y: output },
+                            stands_in: { sky130_fd_sc_hd__inv_2: { A: A, B: hi, Y: Y } } }
+```
+
+When a design has more cells of a type than the fabric, `sasic place` puts some of them on such stand-ins. This
+is decided before placement, from the counts alone: the type that is short gives cells away until it is no
+fuller than the type that takes them, so the cells left on it are not forced onto every last one the fabric has.
+A design that fits as it is gets no stand-ins, and is placed as before. In `fabric_11x66`, a NAND2, a NOR2
+(other input low) or a NAND3 can stand in for an inverter, and a NAND3 for a NAND2.
+
+The design as placed is then not quite the netlist that was read: the cells moved have the stand-in's type and
+pins, and their held inputs are on a constant net of the design, one it has or a new one (`stand_in_hi`, from a
+tie cell `stand_in_tie` added to the design). `sasic def --tie` holds each of those inputs from a tie cell of
+its own tile, like any other constant (section 4.10); without `--tie` they are all on that one net. The
+placement file records which cells were moved, so every later command, given the same netlist file, sees the
+design as it was placed.
+
+The 6502 needs 933 inverters and 2,107 NAND gates. As it is, the smallest square fabric of `nand2_11x66` with
+that many inverters is 8 × 8; with stand-ins it goes on 6 × 6, which is then 99% full, and on 7 × 7 with room
+to route (section 5.3).
+
 ### 4.4 Placement Parameters
 
 | Parameter | Required | Description |
@@ -884,6 +916,9 @@ The placement file:
 }
 ```
 
+A placement with stand-ins (section 4.3) also has `"stand_ins"`: each cell that was moved, with the type of the
+cell it is on.
+
 ### 4.6 Understanding DEF Output
 
 The DEF is the fabric's own (see 1.3), power grid included (see 1.4), with two changes: a fabric cell the
@@ -927,10 +962,16 @@ cut are written as their pieces (section 4.9); with `--tie`, the tie nets follow
 sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 2.3 s -> output/arith.place.json
 ```
 
-A design that does not fit is refused, with what is short:
+When cells went on stand-ins (section 4.3), the line says how many:
 
 ```
-sasic: sasic_top does not fit on nand2_11x66_32x32: it needs 19569 sky130_fd_sc_hd__inv_2 (the fabric has 19456), 92715 sky130_fd_sc_hd__nand2_2 (the fabric has 67584)
+sasic_top on nand2_11x66_7x7: 3240 cells placed, 253 inv_2 on nand2_2 cells, wirelength 73.46 mm (228.90 mm before annealing), 3240000 moves, 32.9 s -> p.json
+```
+
+A design that does not fit is refused, with the types it has too many of even with stand-ins:
+
+```
+sasic: sasic_top does not fit on nand2_11x66_32x32: it needs 19569 sky130_fd_sc_hd__inv_2 (the fabric has 19456), 92715 sky130_fd_sc_hd__nand2_2 (the fabric has 67584); the cells that can stand in have no room for the rest either
 ```
 
 ### 4.8 Clock Tree
@@ -1224,11 +1265,14 @@ power rings:
 | arith | `nand2_11x66` | 10 × 10 | 13.83 | 0.57 | 0 | 0 |
 | arith | `fabric_11x66` | 10 × 10 | 13.81 | 0.58 | 0 | 0 |
 | 6502 | `nand2_11x66` | 10 × 10 | 13.24 | 0.66 | 0 | not run |
+| 6502, 253 inverters on stand-ins | `nand2_11x66` | 7 × 7 | 13.07 | 0.66 | 0 | not run |
 | z80 | `nand2_11x66` | 20 × 20 | 6.46 | 0.66 | not finished | not run |
 
 The Z80's global route completes with no congestion (1,194.7 mm of wire, 44 % of the routing resources); its
 detailed routing, one thread in an emulated container, had not finished after more than an hour when this was
 written.
+
+On 7 × 7 tiles, half the area of 10 × 10, the 6502's global route is 155.8 mm of wire against 203.6 mm.
 
 None has a slew or a capacitance violation, and OpenROAD finds no unconnected input in any of them. The
 timing is from placement-based wire estimates, before routing; the KLayout run is the metal and via rules
@@ -1466,9 +1510,11 @@ endcase
 
 Every message of `sasic` is one line that starts with `sasic:` and names the file it is about.
 
-#### Problem: "sasic_top does not fit on nand2_11x66_1x1: it needs 20 sky130_fd_sc_hd__inv_2 (the fabric has 19)"
+#### Problem: "sasic_top does not fit on nand2_11x66_1x1: it needs 9 sky130_fd_sc_hd__dfbbp_1 (the fabric has 8)"
 
-**Cause:** the fabric has too few cells of a type the design uses.
+**Cause:** the fabric has too few cells of a type the design uses, and no other type can stand in for it
+(section 4.3). When the message ends "the cells that can stand in have no room for the rest either", the types
+it names are short together.
 
 **Solution:**
 1. Place on a larger fabric (`--cols`, `--rows`)

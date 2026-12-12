@@ -320,10 +320,27 @@ def print_usage_with_capacity_yaml(usage: Dict[str,int],
         print(f"Note: {len(missing)} cell types missing width_sites in YAML; skipped in area totals.")
         print(missing)
 
-    if over:
-        print("\nERROR: Fabric capacity violations detected.")
-    else:
-        print("\nCapacity check: OK ✅")
+    return over
+
+def stand_ins(usage: Dict[str,int], capacity: Dict[str,int], yaml_path: Path) -> Dict[Tuple[str,str],int]:
+    """Cells that sasic place would put on a stand-in (the tile's stands_in), as {(type, stand-in type): cells};
+    empty when the tile has none or the design does not fit even so."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    try:
+        from sasic.standin import spread
+    except ImportError:
+        return {}
+    defs = yaml.safe_load(yaml_path.read_text()).get("cell_definitions", {}) or {}
+    offers: Dict[str,List[str]] = {}
+    for ctype, info in defs.items():
+        for other in (info.get("stands_in") or {}) if isinstance(info, dict) else ():
+            offers.setdefault(other, []).append(ctype)
+    moved = spread(usage, capacity, {t: sorted(s) for t, s in offers.items()})
+    after = dict(usage)
+    for (t, s), n in moved.items():
+        after[t] -= n
+        after[s] = after.get(s, 0) + n
+    return moved if all(n <= capacity.get(k, 0) for k, n in after.items()) else {}
 
 # ---------------- Yosys script builder & runner ----------------
 def build_yosys_script(designs: List[str], top: str, techmap: str, liberty: str, dff_liberty: str,
@@ -608,7 +625,7 @@ def main():
         print(f"  {c:32s} : {n}")
 
     capacity, site_widths = load_fabric_from_yaml(fabric_yaml)
-    print_usage_with_capacity_yaml(
+    over = print_usage_with_capacity_yaml(
         usage=usage,
         capacity=capacity,
         site_widths=site_widths,
@@ -618,8 +635,16 @@ def main():
     # Violation exit code (ignoring excluded classes)
     def not_excluded(k: str) -> bool:
         return not is_excluded(k, args.exclude_pattern, args.count_conb_as_functional)
-    if any(usage.get(k,0) > capacity.get(k,0) for k in usage if not_excluded(k)):
-        sys.exit(2)
+    if over:
+        moved = stand_ins({k: n for k, n in usage.items() if not_excluded(k)}, capacity, fabric_yaml)
+        if not moved:
+            print("\nERROR: Fabric capacity violations detected.")
+            sys.exit(2)
+        print("\nCapacity check: OK with stand-ins (sasic place puts them there):")
+        for (t, s), n in sorted(moved.items()):
+            print(f"  {n} {t} on {s} cells")
+    else:
+        print("\nCapacity check: OK ✅")
 
     print("\nSUCCESS: Synthesis and checks completed.")
 
