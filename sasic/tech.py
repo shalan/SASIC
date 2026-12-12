@@ -1,4 +1,5 @@
-"""What the power grid needs to know of the technology: the metal layers, and how a via between two of them is cut.
+"""What the pins and the power grid need to know of the technology: the metal layers, the least area and spacing
+of a shape on each, and how a via between two of them is cut.
 
 The figures are SKY130's (sky130_fd_sc_hd technology LEF), in nanometres, which are also the database units of
 the tiles in ``fabric/``. A via is a ``VIARULE GENERATE`` array: square cuts ``cut`` wide and ``space`` apart, and
@@ -13,6 +14,8 @@ from dataclasses import dataclass
 METALS = ("met1", "met2", "met3", "met4", "met5")
 # the least gap between two wires of a layer that are both under 3 um wide
 SPACING = {"met1": 140, "met2": 140, "met3": 300, "met4": 300, "met5": 1600}
+# the least area of a shape on a layer, in square nanometres
+AREA = {"met1": 83_000, "met2": 67_600, "met3": 240_000, "met4": 240_000, "met5": 4_000_000}
 
 
 @dataclass(frozen=True)

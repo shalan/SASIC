@@ -13,11 +13,16 @@ The left and right edges are divided into 11 parts with a group at each division
 divided into 12 and the middle division is left free: ``clk`` takes it at the bottom and ``rst_n`` at the top.
 Every pin is on a routing track: the vertical layer's tracks on the top and bottom edges, the horizontal layer's
 on the sides. Inside a group ``in``, ``out`` and ``oeb`` are ``spacing`` tracks apart, ``out`` in the middle.
+
+A pin's shape has at least the least area its layer allows, so that a pin no wire is routed to is still a legal
+piece of metal by itself.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+
+from .tech import AREA
 
 GROUPS = 40
 PER_EDGE = 10
@@ -35,9 +40,10 @@ class Track:
     depth: int  # into the die
 
 
-# sky130_fd_sc_hd: met2 runs vertically (top and bottom pins), met3 horizontally (left and right pins)
+# sky130_fd_sc_hd: met2 runs vertically (top and bottom pins), met3 horizontally (left and right pins).
+# met3 needs 0.24 um2 of metal, so a pin 0.3 um wide goes 0.8 um into the die; met2 needs 0.0676 um2
 SKY130_HD_VERTICAL = Track("met2", pitch=460, offset=230, width=280, depth=600)
-SKY130_HD_HORIZONTAL = Track("met3", pitch=680, offset=340, width=300, depth=600)
+SKY130_HD_HORIZONTAL = Track("met3", pitch=680, offset=340, width=300, depth=800)
 
 
 @dataclass(frozen=True)
@@ -96,6 +102,10 @@ def plan(die_w: int, die_h: int, vertical: Track = SKY130_HD_VERTICAL, horizonta
 
 
 def _check(pins, die_w, die_h, vertical, horizontal):
+    for t in (vertical, horizontal):
+        if t.layer in AREA and t.width * t.depth < AREA[t.layer]:
+            raise ValueError(f"a pin of {t.width} by {t.depth} on {t.layer} is under the layer's least area: "
+                             f"at that width it has to be {-(-AREA[t.layer] // t.width)} deep")
     for edge in ("west", "north", "east", "south"):
         along_x = edge in ("south", "north")
         t, length = (vertical, die_w) if along_x else (horizontal, die_h)
