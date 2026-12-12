@@ -231,8 +231,8 @@ open (18,307 of them for `arith` on 10 × 10 tiles). Each is put on a net `tie_h
 - **Tie cells.** The cell types with a `hi` or `lo` pin (`conb_1`). A tie wire never leaves its tile: each input
   goes to the nearest tie output of its tile that has room (32 inputs an output), a free output before one the
   design already uses for a constant.
-- **Too few.** A tile whose tie cells cannot hold its open inputs is an error. `fabric_11x66` has no tie cells,
-  so nothing can be tied on it.
+- **Too few.** A tile whose tie cells cannot hold its open inputs is an error. Both tiles in `fabric/` have
+  eleven tie cells, one a row, which is enough for a tile with nothing placed on it.
 
 `sasic` replaces `gen_fabric_cells_by_tile.py`, `gen_pins_yaml.py`, `check_pin_tracks.py`,
 `check_pin_overlap.py` and `place.py`. `visualize_placement.py` read `place.py`'s output and is gone with it;

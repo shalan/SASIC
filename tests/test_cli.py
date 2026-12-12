@@ -167,7 +167,7 @@ class DefTest(unittest.TestCase):
 
 
 def _mixed(d):
-    """a placement of the ten-gate random design on a 2 x 2 fabric of the mixed-gate tile, which has no tie cells"""
+    """a placement of the ten-gate random design on a 2 x 2 fabric of the mixed-gate tile"""
     path = os.path.join(d, "mixed.json")
     rc, _, err = sasic("place", "fabric/fabric_11x66.yaml", random_design(10), "--cols", "2", "--rows", "2",
                        "--effort", "0", "-o", path)
@@ -324,6 +324,16 @@ class CliTest(unittest.TestCase):
             with open(out_def) as fh:
                 self.assertEqual(fh.read(), placed_def(f, pins, n, pl, tie=True))
 
+            # the mixed-gate tile has tie cells too
+            mixed_tile, small = "fabric/fabric_11x66.yaml", random_design(10)
+            rc, out, err = sasic("def", mixed_tile, small, _mixed(d), "--tie", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            m, mn = load_tile(os.path.join(ROOT, mixed_tile)), load_netlist(small)
+            mf, mpl = read_placement(os.path.join(d, "mixed.json"), m, mn)
+            self.assertIn(f", {len(open_inputs(mf, mpl, mn.nets))} open inputs tied, ", out)
+            with open(out_def) as fh:
+                self.assertEqual(fh.read(), placed_def(mf, plan(mf.die_w, mf.die_h), mn, mpl, tie=True))
+
             # nets that are left are named, the rest is still repaired
             rc, out, err = sasic("repair", tile, design, placement, "--max-fanout", "2", "-o", repair)
             self.assertEqual(rc, 0)
@@ -341,8 +351,6 @@ class CliTest(unittest.TestCase):
                  f"sasic: {clock}: not a repair written by sasic repair "),
                 (("def", tile, design, placement, "--repair", os.path.join(d, "none.json"), "-o", out_def),
                  f"sasic: {os.path.join(d, 'none.json')}: No such file or directory\n"),
-                (("def", "fabric/fabric_11x66.yaml", random_design(10), _mixed(d), "--tie", "-o", out_def),
-                 "sasic: tile 0,0 of fabric_11x66_2x2 has "),
             ):
                 os.path.exists(out_def) and os.remove(out_def)
                 rc, out, err = sasic(*args)

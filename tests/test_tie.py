@@ -135,10 +135,22 @@ class TieTest(unittest.TestCase):
         with self.assertRaisesRegex(TieError, r"^tile 0,0 of nand2_11x66_4x4 has 177 open inputs to hold lo, "
                                               r"more than its 11 tie cells can hold at 16 each$"):
             tie_nets(self.f, Netlist("none", "none.json", {}, {}, {}), {}, {}, fanout=16)
+
+    def test_the_mixed_gate_tile(self):
+        # eleven tie cells a tile, one at the right end of every row, hold every input of an empty fabric
         mixed = build_fabric(load_tile(MIXED), 2, 2)
-        with self.assertRaisesRegex(TieError, r"^tile 0,0 of fabric_11x66_2x2 has \d+ open inputs to hold (hi|lo), "
-                                              r"more than its 0 tie cells can hold at 32 each$"):
-            tie_nets(mixed, Netlist("none", "none.json", {}, {}, {}), {}, {})
+        opened = open_inputs(mixed, {}, {})
+        nets = tie_nets(mixed, Netlist("none", "none.json", {}, {}, {}), {}, {})
+        self.assertEqual(open_inputs(mixed, {}, nets), [])
+        self.assertEqual(sum(len(v) - 1 for v in nets.values()), len(opened))
+        self.assertEqual({mixed.cells[v[0][0]].slot for v in nets.values()}, {f"R{r}_CB1R" for r in range(11)})
+        for terms in nets.values():
+            t = mixed.cells[terms[0][0]]
+            self.assertLessEqual(len(terms) - 1, 32)
+            self.assertEqual({(mixed.cells[c].tx, mixed.cells[c].ty) for c, _ in terms}, {(t.tx, t.ty)})
+        # a nor is held high, a nand3 low
+        level = {(mixed.cells[c].type, p): k[4:6] for k, v in nets.items() for c, p in v[1:]}
+        self.assertEqual((level[P + "nor2_2", "A"], level[P + "nand3_2", "C"]), ("hi", "lo"))
 
     def test_tie_nets_never_take_a_name_the_design_uses(self):
         first = next(k for k in self.nets if k.startswith("tie_lo_"))

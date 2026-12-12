@@ -42,7 +42,7 @@ Mixed-gate variant with NAND2, NOR2, and NAND3 for denser logic packing at the c
 | `dfbbp_1` | DFF (set/reset) | 4 | 4,096 |
 | `conb_1` | Constant 0/1 | 11 | 11,264 |
 
-Infrastructure: same as nand2_11x66.
+Infrastructure: same as nand2_11x66. The tie cells are at the right end of every row.
 
 ## Design Portfolio
 

@@ -4,6 +4,7 @@
 #
 # Geometry: 66 sites wide, 11 rows high (~30.36um x 29.92um)
 # Tapping: Strict Tap-at-0 and Tap-at-33 for all rows.
+# Tie cells: one conb_1 at the right end of every row (sites 63-65), to hold the inputs nothing drives.
 # ==============================================================================
 
 fabric_info:
@@ -64,7 +65,7 @@ tile_definition:
     - { template_name: "R0_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 0 } }
     - { template_name: "R0_B2R", cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 34, y: 0 } }
     - { template_name: "R0_N2R", cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 38, y: 0 }, repeat: 5, spacing: 5 }
-    - { template_name: "R0_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 0 } }
+    - { template_name: "R0_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 0 } }
 
     # =========================================================================
     # ROW 1 (MX) - NAND3 + NOR2 left, BUF + NAND2 right
@@ -77,7 +78,7 @@ tile_definition:
     - { template_name: "R1_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 1 } }
     - { template_name: "R1_B2R", cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 34, y: 1 } }
     - { template_name: "R1_N2R", cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 38, y: 1 }, repeat: 5, spacing: 5 }
-    - { template_name: "R1_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 1 } }
+    - { template_name: "R1_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 1 } }
 
     # =========================================================================
     # ROW 2 (N) - NAND2 left, BUF + NOR2 right
@@ -89,7 +90,7 @@ tile_definition:
     - { template_name: "R2_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 2 } }
     - { template_name: "R2_B2R", cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 34, y: 2 } }
     - { template_name: "R2_O2R", cell_type: "sky130_fd_sc_hd__nor2_2",        origin_sites: { x: 38, y: 2 }, repeat: 5, spacing: 5 }
-    - { template_name: "R2_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 2 } }
+    - { template_name: "R2_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 2 } }
 
     # =========================================================================
     # ROW 3 (MX - Sequential) - dfbbp pair
@@ -101,7 +102,7 @@ tile_definition:
     - { template_name: "R3_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 3 } }
     - { template_name: "R3_DFR", cell_type: "sky130_fd_sc_hd__dfbbp_1",       origin_sites: { x: 34, y: 3 } }
     - { template_name: "R3_I2R", cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 60, y: 3 } }
-    - { template_name: "R3_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 3 } }
+    - { template_name: "R3_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 3 } }
 
     # =========================================================================
     # ROW 4 (N) - NOR2 + NAND3 left, BUF + NAND2 right
@@ -114,7 +115,7 @@ tile_definition:
     - { template_name: "R4_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 4 } }
     - { template_name: "R4_B2R", cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 34, y: 4 } }
     - { template_name: "R4_N2R", cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 38, y: 4 }, repeat: 5, spacing: 5 }
-    - { template_name: "R4_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 4 } }
+    - { template_name: "R4_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 4 } }
 
     # =========================================================================
     # ROW 5 (MX) - NAND2 + BUF left, CLKBUF + AND + NAND2 right
@@ -128,7 +129,7 @@ tile_definition:
     - { template_name: "R5_A1",  cell_type: "sky130_fd_sc_hd__and2_1",        origin_sites: { x: 40, y: 5 } }
     - { template_name: "R5_N2R", cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 45, y: 5 }, repeat: 3, spacing: 5 }
     - { template_name: "R5_I2R", cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 60, y: 5 } }
-    - { template_name: "R5_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 5 } }
+    - { template_name: "R5_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 5 } }
 
     # =========================================================================
     # ROW 6 (N) - NAND3 + NAND2 left, BUF + NOR2 right
@@ -141,7 +142,7 @@ tile_definition:
     - { template_name: "R6_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 6 } }
     - { template_name: "R6_B2R", cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 34, y: 6 } }
     - { template_name: "R6_O2R", cell_type: "sky130_fd_sc_hd__nor2_2",        origin_sites: { x: 38, y: 6 }, repeat: 5, spacing: 5 }
-    - { template_name: "R6_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 6 } }
+    - { template_name: "R6_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 6 } }
 
     # =========================================================================
     # ROW 7 (MX - Sequential) - dfbbp pair
@@ -153,7 +154,7 @@ tile_definition:
     - { template_name: "R7_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 7 } }
     - { template_name: "R7_DFR", cell_type: "sky130_fd_sc_hd__dfbbp_1",       origin_sites: { x: 34, y: 7 } }
     - { template_name: "R7_I2R", cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 60, y: 7 } }
-    - { template_name: "R7_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 7 } }
+    - { template_name: "R7_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 7 } }
 
     # =========================================================================
     # ROW 8 (N) - NOR2 + NAND3 left, BUF + NAND2 right
@@ -166,7 +167,7 @@ tile_definition:
     - { template_name: "R8_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 8 } }
     - { template_name: "R8_B2R", cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 34, y: 8 } }
     - { template_name: "R8_N2R", cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 38, y: 8 }, repeat: 5, spacing: 5 }
-    - { template_name: "R8_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 8 } }
+    - { template_name: "R8_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 8 } }
 
     # =========================================================================
     # ROW 9 (MX) - NAND2 left, BUF + NAND2 right
@@ -178,7 +179,7 @@ tile_definition:
     - { template_name: "R9_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 9 } }
     - { template_name: "R9_B2R", cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 34, y: 9 } }
     - { template_name: "R9_N2R", cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 38, y: 9 }, repeat: 5, spacing: 5 }
-    - { template_name: "R9_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 9 } }
+    - { template_name: "R9_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 9 } }
 
     # =========================================================================
     # ROW 10 (N) - NAND3 + NAND2 left, BUF + NOR2 right
@@ -191,4 +192,4 @@ tile_definition:
     - { template_name: "R10_T1",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 10 } }
     - { template_name: "R10_B2R", cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 34, y: 10 } }
     - { template_name: "R10_O2R", cell_type: "sky130_fd_sc_hd__nor2_2",        origin_sites: { x: 38, y: 10 }, repeat: 5, spacing: 5 }
-    - { template_name: "R10_D3R", cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 63, y: 10 } }
+    - { template_name: "R10_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",       origin_sites: { x: 63, y: 10 } }
