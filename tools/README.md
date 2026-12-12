@@ -256,7 +256,7 @@ the repair cut is written as its pieces, named the same way (`rst_n_T2Y5__R2_B2R
 
 With `--tie`, no input is left open. An input nothing drives has no defined voltage: its cell can draw current
 through both its transistors, and its output is unknown. On a fabric most cells are spare, so most inputs are
-open (18,307 of them for `arith` on 10 × 10 tiles). Each is put on a net `tie_hi_<tie cell>` or
+open (18,314 of them for `arith` on 10 × 10 tiles). Each is put on a net `tie_hi_<tie cell>` or
 `tie_lo_<tie cell>`:
 
 - **Level.** `lo`, unless the cell type's `tie_off` in the tile file says `hi`. The tiles give the level each
@@ -365,7 +365,7 @@ them. Several tiles are compared by the geometric mean over the designs all of t
 
 ```bash
 ./tools/synthesize_all.sh nand2_11x66 && ./tools/synthesize_all.sh nand2b_11x66
-python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml --live
+python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml
 ```
 
 ```
@@ -374,13 +374,13 @@ design                                     nand2_11x66                      nand
 6502                     35.8     inv_2+nand2_2    78%     32.5     nand2_2+inv_2    81%
 frv32_soc               726.5           dfbbp_1    84%    645.8           dfrtp_1    84%
 ...
-tiles needed relative to nand2_11x66, geometric mean over 15 designs, cells that drive nothing left out: nand2_11x66 1.00, nand2b_11x66 0.90
+tiles needed relative to nand2_11x66, geometric mean over 15 designs: nand2_11x66 1.00, nand2b_11x66 0.90
 ```
 
 | Option | |
 |--------|---|
 | `--synth DIR` | where the mapped netlists are (`designs/synth`) |
-| `--live` | leave out cells whose outputs go nowhere. Synthesis leaves buffers like that (268 of the 335 in `tt_spi_pwm` on `nand2_11x66`); `sasic place` gives each a cell all the same |
+| `--live` | leave out cells whose outputs go nowhere, which `sasic place` gives a cell all the same. `synth.py` leaves none; a netlist from elsewhere can have them |
 | `--search` | look for a better mix of the first tile's own cell types within the sites its logic cells take now |
 
 `inv_2+nand2_2` means the two together: every inverter and every NAND gate of that many tiles is in use, some

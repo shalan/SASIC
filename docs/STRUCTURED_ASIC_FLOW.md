@@ -335,7 +335,7 @@ that number for every synthesized design and every tile it is given:
 
 ```bash
 ./tools/synthesize_all.sh nand2_11x66 && ./tools/synthesize_all.sh nand2b_11x66 && ./tools/synthesize_all.sh fabric_11x66
-python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml fabric/fabric_11x66.yaml --live
+python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml fabric/fabric_11x66.yaml
 ```
 
 ```
@@ -357,7 +357,7 @@ uart_to_spi_bridge       26.0     inv_2+nand2_2    88%     22.4     inv_2+nand2_
 vga_glyph_demo           28.9     inv_2+nand2_2    69%     26.3           nand2_2    70%     27.7           nand3_2    64%
 z80                     142.9     inv_2+nand2_2    63%    133.7     inv_2+nand2_2    67%    160.3            nor2_2    50%
 
-tiles needed relative to nand2_11x66, geometric mean over 15 designs, cells that drive nothing left out: nand2_11x66 1.00, nand2b_11x66 0.90, fabric_11x66 1.25
+tiles needed relative to nand2_11x66, geometric mean over 15 designs: nand2_11x66 1.00, nand2b_11x66 0.90, fabric_11x66 1.25
 ```
 
 The tiles are a fraction: 35.8 is a fabric of 36 tiles or more. The count is with the tile's stand-ins, as
@@ -365,12 +365,12 @@ The tiles are a fraction: 35.8 is a fabric of 36 tiles or more. The count is wit
 inverter and every NAND gate of that many tiles in use, some NAND gates as inverters. *used* is the design's
 cell area against the logic area of those tiles.
 
-**`--live`** leaves out the cells whose outputs go nowhere. Synthesis leaves buffers like that: `insbuf` puts a
-buffer on a connection between two named wires whether or not anything reads the second, 268 of the 335
-buffers of `tt_spi_pwm` on `nand2_11x66` and 4,422 of the 4,523 of `aes_128`. `sasic place` gives each a cell
-all the same, so without the option a tile with few buffers is short of them first: as synthesized, five of
-the 15 designs run out of buffers on `nand2_11x66`, and `nand2b_11x66`, with seven a tile for five, needs 0.77
-of its tiles. 0.90 is the figure that does not rest on them.
+**`--live`** leaves out the cells whose outputs go nowhere, which `sasic place` gives a cell all the same.
+`tools/synth.py` leaves none (section 3.1), so here it changes nothing; it is for a netlist from elsewhere.
+Yosys's `insbuf` buffers every alias that is left when it runs, read or not, and a tile with few buffers then
+looks short of them: before `synth.py` split buses, 268 of the 335 buffers of `tt_spi_pwm` on `nand2_11x66`
+and 4,422 of the 4,523 of `aes_128` drove nothing, five of the 15 designs ran out of buffers first, and
+`nand2b_11x66`, with seven a tile for five, seemed to need 0.77 of the tiles.
 
 **What the designs want**, in the 15 of `designs/src`:
 
@@ -390,9 +390,9 @@ and a reset, which no design here has, and the inverted output, which the netlis
 read on 3,690 of their 49,172 flip-flops; here an inverter makes it, and the counts above include those.
 
 **`--search`** looks for a better mix of the first tile's own cell types in the sites its logic cells take now,
-by moving one or two cells at a time between types while the geometric mean falls. On `nand2_11x66` with
-`--live` it finds nothing better than the tile as it is: the gain of `nand2b_11x66` is the smaller flip-flop,
-not the proportions. On `nand2b_11x66` it finds 69 NAND2, 23 inverters, 11 buffers and 8 flip-flops, 0.97 of
+by moving one or two cells at a time between types while the geometric mean falls. On `nand2_11x66` it
+finds 64 NAND2, 21 inverters and 6 buffers with the 8 flip-flops, which needs 0.4 % fewer tiles: the gain of
+`nand2b_11x66` is the smaller flip-flop, not the proportions. On `nand2b_11x66` it finds 69 NAND2, 23 inverters, 11 buffers and 8 flip-flops, 0.97 of
 its tiles, which is within what a different set of designs would change. It counts the buffers the designs
 come with; repair and hold padding take theirs from what is left, and the search knows nothing of rows: the
 mix it gives still has to be laid out with a tap at sites 0 and 33 and a tie cell in every row.
@@ -685,7 +685,8 @@ endmodule
    file (ABC).
 4. Puts a buffer where two names would otherwise be one wire, such as an output fed straight from an input
    (`insbuf`), and makes every constant a tie cell (`hilomap`): the placer refuses a netlist with a constant on
-   a pin.
+   a pin. Buses are split into their bits first (`splitnets`, ports excepted) and the unread bits removed:
+   Yosys keeps a whole bus for one bit in use, and a buffer on each of its other bits would drive nothing.
 5. Writes the mapped netlist and counts its cells against what the fabric has.
 
 ### 3.2 Running Synthesis
@@ -781,19 +782,19 @@ the cells anew in the Verilog it writes, so the two files name them differently.
 
 ```
 Mapped cell usage (by type):
-  sky130_fd_sc_hd__buf_2           : 717
+  sky130_fd_sc_hd__buf_2           : 69
   sky130_fd_sc_hd__conb_1          : 3
   sky130_fd_sc_hd__dfbbp_1         : 261
   sky130_fd_sc_hd__inv_2           : 2677
   sky130_fd_sc_hd__nand2_2         : 6465
 
 Resources vs Capacity (excluding non-functional classes):
-  sky130_fd_sc_hd__buf_2           : 717/5120 (14%)
+  sky130_fd_sc_hd__buf_2           : 69/5120 (1%)
   sky130_fd_sc_hd__dfbbp_1         : 261/8192 (3%)
   sky130_fd_sc_hd__inv_2           : 2677/19456 (14%)
   sky130_fd_sc_hd__nand2_2         : 6465/67584 (10%)
 
-Functional area utilization (site-widths): 50010/647168 (7.7%)
+Functional area utilization (site-widths): 47418/647168 (7.3%)
 
 Capacity check: OK
 ```
@@ -974,8 +975,8 @@ to route (section 5.3).
 The same netlist, fabric, seed and effort give the same placement again. With `--seconds` the result depends
 on how fast the machine is.
 
-More effort gives shorter wires and takes longer in proportion. For the 6502 (3,240 cells) on 10 x 10 tiles,
-on one laptop: 104.8 mm at 300 moves per cell (about 5 s), 83.0 mm at 1000 (16 s), 70.7 mm at 3000 (46 s).
+More effort gives shorter wires and takes longer in proportion. For the 6502 (3,239 cells) on 10 x 10 tiles,
+on one laptop: 105.1 mm at 300 moves per cell (about 4 s), 82.5 mm at 1000 (14 s), 68.7 mm at 3000 (42 s).
 
 ### 4.5 Output Files
 
@@ -1043,13 +1044,13 @@ cut are written as their pieces (section 4.9); with `--tie`, the tie nets follow
 `sasic place` prints one line:
 
 ```
-sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 2.3 s -> output/arith.place.json
+sasic_top on nand2_11x66_10x10: 546 cells placed, wirelength 15.12 mm (52.72 mm before annealing), 546000 moves, 3.1 s -> output/arith.place.json
 ```
 
 When cells went on stand-ins (section 4.3), the line says how many:
 
 ```
-sasic_top on nand2_11x66_7x7: 3240 cells placed, 253 inv_2 on nand2_2 cells, wirelength 73.46 mm (228.90 mm before annealing), 3240000 moves, 32.9 s -> p.json
+sasic_top on nand2_11x66_7x7: 3239 cells placed, 253 inv_2 on nand2_2 cells, wirelength 73.21 mm (228.42 mm before annealing), 3239000 moves, 18.3 s -> p.json
 ```
 
 A design that does not fit is refused, with the types it has too many of even with stand-ins:
@@ -1069,7 +1070,7 @@ sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
 ```
 
 ```
-sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.62 mm, latency 330.5 um, skew 41.2 um -> output/arith.clock.json
+sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.51 mm, latency 329.5 um, skew 40.0 um -> output/arith.clock.json
 ```
 
 **The tree.** Every cell on the clock is reached from the clock pin through the same number of buffers, and
@@ -1146,7 +1147,7 @@ sasic repair fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json 
 ```
 
 ```
-sasic_top on nand2_11x66_10x10: 22 nets over the fanout limit of 16, 19 repeated through 40 of the 446 free buffers, 3 constants left to sasic def --tie -> output/6502.repair.json
+sasic_top on nand2_11x66_10x10: 22 nets over the fanout limit of 16, 19 repeated through 40 of the 447 free buffers, 3 constants left to sasic def --tie -> output/6502.repair.json
 ```
 
 **Which nets.** Those with more loads than `--max-fanout` (16 by default), or than the `max_fanout` of the
@@ -1199,8 +1200,8 @@ placement and clock tree before and after `--repair`:
 ### 4.10 Tie-off
 
 An input that nothing drives has no defined voltage. Its cell can then draw current through both its
-transistors, and its output is unknown. On a fabric most cells are spare, so most inputs are open: 18,307 for
-`arith` on 10 × 10 tiles, 13,378 for the 6502. `sasic def --tie` puts every one of them on a tie net:
+transistors, and its output is unknown. On a fabric most cells are spare, so most inputs are open: 18,314 for
+`arith` on 10 × 10 tiles, 13,379 for the 6502. `sasic def --tie` puts every one of them on a tie net:
 
 ```
 - tie_hi_T0Y0__R0_CB1R ( T0Y0__R0_CB1R HI ) ( T0Y0__R0_DFR SET_B ) ( T0Y0__R0_CB A ) ;
@@ -1224,7 +1225,7 @@ already uses for a constant of its own; that net then takes the spare inputs at 
 zeros, so a constant net can run all over the fabric: in the 6502 one tie cell holds 280 inputs. With `--tie`
 every load of such a net that sits in another tile than its tie cell is taken off it and held, at the same
 level, by a tie cell of its own tile. The design's tie cell keeps the loads in its own tile and the ports it
-drives. The 6502 has 354 such loads and `arith` 66; afterwards no tie net of either leaves its tile and none
+drives. The 6502 has 352 such loads and `arith` 70; afterwards no tie net of either leaves its tile and none
 has more than 32 loads. The logic is the same; which tie cell holds an input is not what the netlist says.
 
 **When it cannot be done.** A tile whose tie cells cannot hold its open inputs is an error and no DEF is
@@ -1350,7 +1351,7 @@ power rings:
 | arith | `fabric_11x66` | 10 × 10 | 13.81 | 0.58 | 0 | 0 |
 | 6502 | `nand2_11x66` | 10 × 10 | 13.24 | 0.66 | 0 | not run |
 | 6502, 253 inverters on stand-ins | `nand2_11x66` | 7 × 7 | 13.07 | 0.66 | 0 | not run |
-| 6502, 93 inverters on stand-ins | `nand2b_11x66` | 6 × 6 | 13.36 | 0.52 | 0 | not run |
+| 6502, 93 inverters on stand-ins | `nand2b_11x66` | 6 × 6 | 13.29 | 0.52 | 0 | not run |
 | z80 | `nand2_11x66` | 20 × 20 | 6.46 | 0.66 | not finished | not run |
 | z80 | `nand2_11x66` | 16 × 16 | 6.87 | 0.66 | not run | not run |
 | z80 | `nand2b_11x66` | 16 × 16 | 6.26 | 0.52 | not run | not run |
@@ -1363,12 +1364,18 @@ emulated container, had not finished after more than five hours when this was wr
 on 16 × 16.
 
 On 7 × 7 tiles, half the area of 10 × 10, the 6502's global route is 155.8 mm of wire against 203.6 mm; on
-6 × 6 tiles of `nand2b_11x66` it is 137.8 mm, with 47 % of the routing resources in use. The hold slack is
+6 × 6 tiles of `nand2b_11x66` it is 134.9 mm, with 46 % of the routing resources in use. The hold slack is
 lower on `nand2b_11x66` because its flip-flop is another cell.
 
 None has a slew or a capacitance violation, and OpenROAD finds no unconnected input in any of them. The
 timing is from placement-based wire estimates, before routing; the KLayout run is the metal and via rules
 (the cells' own layers are the library's).
+
+All but one of these runs, and the timing and routing figures of sections 1.5 and 4.8 to 4.11, were made on
+netlists from before `synth.py` split buses (section 3.1). Those had buffers that drove nothing: 7 in `arith`,
+one or two in the 6502 and 26 or 53 in the Z80, by tile. They have not been repeated. The 6502 on 6 × 6 tiles
+of `nand2b_11x66` has, and it is the row above: without the two buffers the placement is another, the setup
+slack 13.29 ns for 13.36, and the hold slack and the routing result the same.
 
 ---
 
@@ -1550,11 +1557,11 @@ sasic draw   fabric/nand2_11x66.yaml $N output/simple_cpu.place.json \
 
 **Output** (these lines are `arith`'s; every design has its own numbers):
 ```
-sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 3.9 s -> output/arith.place.json
-sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.62 mm, latency 330.5 um, skew 41.2 um -> output/arith.clock.json
-sasic_top on nand2_11x66_10x10: 2 nets over the fanout limit of 16, 0 repeated through 0 of the 433 free buffers, 2 constants left to sasic def --tie -> output/arith.repair.json
-sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 1 clock buffer, 0 buffers on 0 repeated nets, 18307 open inputs tied, 67 loads of constants tied in their own tiles, 606 nets, power grid on met1, met4 and met5 without rings (the margin is under 16 sites and 3 rows) -> output/arith.def
-sasic_top on nand2_11x66_10x10: 553 cells, its clock tree, 0 repair buffers drawn -> output/arith.svg
+sasic_top on nand2_11x66_10x10: 546 cells placed, wirelength 15.12 mm (52.72 mm before annealing), 546000 moves, 3.1 s -> output/arith.place.json
+sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.51 mm, latency 329.5 um, skew 40.0 um -> output/arith.clock.json
+sasic_top on nand2_11x66_10x10: 2 nets over the fanout limit of 16, 0 repeated through 0 of the 440 free buffers, 2 constants left to sasic def --tie -> output/arith.repair.json
+sasic_top on nand2_11x66_10x10: 14500 cells, 546 of them the design's, 1 clock buffer, 0 buffers on 0 repeated nets, 18314 open inputs tied, 69 loads of constants tied in their own tiles, 599 nets, power grid on met1, met4 and met5 without rings (the margin is under 16 sites and 3 rows) -> output/arith.def
+sasic_top on nand2_11x66_10x10: 546 cells, its clock tree, 0 repair buffers drawn -> output/arith.svg
 ```
 
 #### Step 4: Look and Verify
