@@ -13,6 +13,7 @@ import re
 
 from .clock import ClockSpec, Tree, split_net
 from .fabric import Fabric
+from .hold import Hold, pad_nets
 from .netlist import Netlist
 from .pins import Pin
 from .place import PlacementError, check_fit
@@ -77,24 +78,29 @@ def _net(name: str) -> str:
 
 
 def design_nets(fabric: Fabric, netlist: Netlist, pl: dict[str, str], clock: tuple[ClockSpec, Tree] | None = None,
-                repair: Repair | None = None, tie: bool = False) -> dict[str, list[tuple[str | None, str]]]:
+                repair: Repair | None = None, tie: bool = False,
+                hold: Hold | None = None) -> dict[str, list[tuple[str | None, str]]]:
     """The nets of the placed design as the DEF has them: the design's own, with the nets a repair cut replaced
-    by their pieces, the clock net cut at the clock tree's buffers, and the open inputs tied, as far as each is
-    asked for. A cell of the design is named by its instance, any other by its fabric cell."""
+    by their pieces, the clock net cut at the clock tree's buffers, the endpoints a hold padding names behind
+    their buffers, and the open inputs tied, as far as each is asked for. A cell of the design is named by its
+    instance, any other by its fabric cell."""
     nets = apply(netlist.nets, repair) if repair else netlist.nets
     if clock:
         nets = split_net(fabric, netlist, *clock, nets=nets)
+    if hold:
+        nets = pad_nets(fabric, nets, hold)
     return tie_nets(fabric, netlist, pl, nets) if tie else nets
 
 
 def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str],
                clock: tuple[ClockSpec, Tree] | None = None, repair: Repair | None = None, tie: bool = False,
-               power: bool = True) -> str:
+               power: bool = True, hold: Hold | None = None) -> str:
     """The fabric with the design on it: used cells under the design's instance names, and the design's nets.
 
     With a clock tree, the clock net is cut at every buffer: the pin drives the first buffers and each buffer
     has a net of its own (see clock.split_net). With a repair, each net it cut is replaced by its pieces (see
-    repair.py). With tie, every input left open is held by a tie cell of its tile (see tie.py). The power grid
+    repair.py). With a hold padding, each endpoint it names is behind its buffers (see hold.py). With tie,
+    every input left open is held by a tie cell of its tile (see tie.py). The power grid
     is there unless ``power`` is off or the tile describes none (see power.py)."""
     check_fit(fabric, pins, netlist)
     grid = build_grid(fabric) if power else None
@@ -112,7 +118,7 @@ def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, 
                              "and the fabric has a pin of that name")
     out = (_head(fabric, netlist.name, grid) + _components(fabric, name_of)
            + _pins(pins, {p: _net(n) for p, n in net_of.items()}, grid))
-    nets = design_nets(fabric, netlist, pl, clock, repair, tie)
+    nets = design_nets(fabric, netlist, pl, clock, repair, tie, hold)
     if grid:
         clash = sorted({grid.power.power_net, grid.power.ground_net} & set(nets))
         if clash:

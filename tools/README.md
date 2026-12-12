@@ -12,6 +12,9 @@ fabric.yaml ─┬─► sasic fabric ──► fabric.def (rows, cells, pins, p
 design.v ────► synth.py ──► mapped.json ──► sasic place ──► placement.json ─┬────────────────────────────────┬─► sasic def --tie ──► placed.def
                                                                             ├─► sasic clock ──► clock.json ───┤
                                                                             └─► sasic repair ──► repair.json ─┘
+
+only when a timer finds hold failures in placed.def:
+hold slacks ──► sasic hold ──► hold.json ──► sasic def --hold ──► placed.def
 ```
 
 ## Core Tools
@@ -70,7 +73,7 @@ Per-design flags (e.g., `--sv` for SystemVerilog) are configured via the `DESIGN
 
 ---
 
-### sasic — Fabrics, Placement, Clock Tree and Repair
+### sasic — Fabrics, Placement, Clock Tree, Repair and Hold Padding
 
 Installed with the repository (`pip install -e .`); the code is in `sasic/`.
 
@@ -210,6 +213,7 @@ it can:
 |------|-------------|
 | `--clock` | The clock tree `sasic clock` wrote |
 | `--repair` | The repair `sasic repair` wrote |
+| `--hold` | The padding `sasic hold` wrote |
 | `--tie` | Hold every input nothing drives high or low, from a tie cell of its tile |
 | `--no-power` | Leave the power grid out of the DEF |
 | `--top` | The design's module (default: the one Yosys marked as top) |
@@ -236,6 +240,34 @@ open (18,307 of them for `arith` on 10 × 10 tiles). Each is put on a net `tie_h
   its own tile and its ports.
 - **Too few.** A tile whose tie cells cannot hold its open inputs is an error. Both tiles in `fabric/` have
   eleven tie cells, one a row, which is enough for a tile with nothing placed on it.
+
+**Hold padding.** A flip-flop fails hold when its data changes too soon after the clock edge. Whether one does
+is for a timer to say, with the clock tree and the wires in: `sasic` has no timer. Give `sasic hold` the
+timer's answer and it puts spare buffers between each failing endpoint and its net:
+
+```bash
+sasic hold fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json output/6502.place.json sta.log \
+  --repair output/6502.repair.json -o output/6502.hold.json
+sasic def  fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json output/6502.place.json \
+  --clock output/6502.clock.json --repair output/6502.repair.json --hold output/6502.hold.json --tie \
+  -o output/6502.def
+```
+
+- **The slacks.** A text file with an endpoint and its hold slack in ns to a line (`cpu.pc_reg/D -0.089`);
+  lines that begin with `#` are skipped. A log works as it is when it has lines of the form
+  `@@ hold_violation ENDPOINT SLACK`: only those are read. OpenROAD writes instance names without the
+  backslashes Yosys gives them, so names are compared without backslashes.
+- **How many buffers.** Enough to bring the endpoint up to `--margin` (0 ns) at `--per-buffer` ns each (0.1),
+  `--max-buffers` at most (8).
+- **Which buffers.** The free buffer cells nearest the endpoint; the worst endpoint chooses first. Give
+  `--repair` when the DEF has one: its buffers are not free. Only the endpoint is slowed; the other loads of
+  its net see what they saw.
+- **What is left.** An endpoint that is not a driven input of one of the design's cells, one on the clock, and
+  one there is no free buffer for are reported and left.
+- **A second pass.** What a buffer adds is an estimate, so time the padded DEF again. If endpoints still fail,
+  give their slacks with `--add HOLD.json`: the new buffers come on top of the ones the file has.
+- **Output.** A JSON file: each endpoint as cell and pin, with its buffers in the order the signal passes them.
+  In the DEF each buffer drives a net named after the net it pads and the buffer, like a repair's pieces.
 
 `sasic` replaces `gen_fabric_cells_by_tile.py`, `gen_pins_yaml.py`, `check_pin_tracks.py`,
 `check_pin_overlap.py` and `place.py`. `visualize_placement.py` read `place.py`'s output and is gone with it;

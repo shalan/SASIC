@@ -8,8 +8,10 @@
                                                    the clock tree of the placed design, on the fabric's clock cells
     sasic repair TILE.yaml NETLIST.json PLACEMENT.json -o REPAIR.json
                                                    nets with too many loads, repeated through spare buffers
-    sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--clock CLOCK.json] [--repair REPAIR.json] [--tie]
-                                                   the fabric with the placed design on it, as a DEF
+    sasic hold   TILE.yaml NETLIST.json PLACEMENT.json SLACKS.txt -o HOLD.json [--add HOLD.json]
+                                                   spare buffers in front of the endpoints a timer says fail hold
+    sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--clock CLOCK.json] [--repair REPAIR.json]
+                 [--hold HOLD.json] [--tie]        the fabric with the placed design on it, as a DEF
 
 ``fabric`` and ``place`` take the fabric's size: --cols N --rows M in tiles (the description's own by default) and
 --margin-sites S --margin-rows R. ``place`` records it in the placement, and ``def`` reads it from there.
@@ -27,6 +29,7 @@ from . import __version__
 from .clock import FANOUT, build_clock, check_tree, clock_sinks, clock_spec, layout, metrics, missed, read_tree, write_tree
 from .defout import design_nets, fabric_def, placed_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
+from .hold import MAX_PAD, PER_BUFFER, pad_hold, read_hold, read_slacks, write_hold
 from .netlist import load_netlist
 from .pins import plan
 from .place import MOVES_PER_CELL, anneal, constructive, read_placement, wirelength, write_placement
@@ -185,6 +188,31 @@ def cmd_repair(a) -> int:
     return 0
 
 
+def cmd_hold(a) -> int:
+    tile = load_tile(a.tile)
+    netlist = load_netlist(a.netlist, a.top)
+    fabric, pl = read_placement(a.placement, tile, netlist)
+    pins = plan(fabric.die_w, fabric.die_h)
+    repair = read_repair(a.repair, fabric, pins, netlist, pl) if a.repair else None
+    slacks = read_slacks(a.slacks)
+    base = read_hold(a.add, fabric, pins, netlist, pl, repair) if a.add else None
+    free = (len(free_buffers(fabric, pl)) - (len(repair.buffers(netlist)) if repair else 0)
+            - (len(base.buffers()) if base else 0))
+    hold, report = pad_hold(fabric, pins, netlist, pl, slacks, repair, a.per_buffer, a.margin, a.max_buffers, base)
+    write_hold(a.out, netlist, hold)
+    left = [r for r in report if not isinstance(r[2], int)]
+    added = sum(r[2] for r in report if isinstance(r[2], int))
+    print(f"{netlist.name} on {fabric.name}: {_n(len(report), 'endpoint')} with hold slack under {a.margin:g} ns, "
+          f"{len(report) - len(left)} padded with {added} of the {_n(free, 'free buffer')}"
+          + (f", {_n(len(hold.buffers()), 'buffer')} in front of {_n(len(hold.pads), 'endpoint')} in all" if base else "")
+          + f" -> {a.out}")
+    for end, slack, why in left[:SHOWN]:
+        print(f"sasic: warning: {end} ({slack:g} ns) is left as it is: {why}", file=sys.stderr)
+    if len(left) > SHOWN:
+        print(f"sasic: warning: {_n(len(left) - SHOWN, 'more endpoint')} left as they are", file=sys.stderr)
+    return 0
+
+
 def cmd_def(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
@@ -192,7 +220,8 @@ def cmd_def(a) -> int:
     pins = plan(fabric.die_w, fabric.die_h)
     clock = read_tree(a.clock, layout(fabric, pins), netlist, pl, pins) if a.clock else None
     repair = read_repair(a.repair, fabric, pins, netlist, pl) if a.repair else None
-    text = placed_def(fabric, pins, netlist, pl, clock, repair, a.tie, not a.no_power)
+    hold = read_hold(a.hold, fabric, pins, netlist, pl, repair) if a.hold else None
+    text = placed_def(fabric, pins, netlist, pl, clock, repair, a.tie, not a.no_power, hold)
     with open(a.out, "w") as f:
         f.write(text)
     extra = ""
@@ -200,8 +229,10 @@ def cmd_def(a) -> int:
         extra += f", {_n(sum(1 for _, k, _ in clock[1].nodes if k == 'buf'), 'clock buffer')}"
     if repair:
         extra += f", {_n(len(repair.buffers(netlist)), 'buffer')} on {_n(len(repair.nets), 'repeated net')}"
+    if hold:
+        extra += f", {_n(len(hold.buffers()), 'buffer')} in front of {_n(len(hold.pads), 'endpoint')}"
     if a.tie:
-        nets = design_nets(fabric, netlist, pl, clock, repair)
+        nets = design_nets(fabric, netlist, pl, clock, repair, hold=hold)
         extra += f", {_n(len(open_inputs(fabric, pl, nets)), 'open input')} tied"
         far = len(far_constants(fabric, pl, nets))
         if far:
@@ -277,6 +308,26 @@ def main(argv=None) -> int:
                         "a cell type with max_fanout in the tile description takes fewer")
     p.set_defaults(fn=cmd_repair)
 
+    p = sub.add_parser("hold", help="pad the endpoints a timer reports as failing hold with spare buffers")
+    p.add_argument("tile", help="tile description (YAML)")
+    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("placement", help="the placement sasic place wrote")
+    p.add_argument("slacks", help="the timer's answer: an endpoint and its hold slack in ns to a line, "
+                                  "or a log with '@@ hold_violation ENDPOINT SLACK' lines")
+    p.add_argument("-o", "--out", required=True, help="the padding to write (JSON)")
+    p.add_argument("--repair", help="the repair sasic repair wrote: its buffers are not free")
+    p.add_argument("--add", metavar="HOLD.json",
+                   help="a padding made before; the slacks are then those of the design as padded by it, "
+                        "and the new buffers come on top of its own")
+    p.add_argument("--per-buffer", type=float, default=PER_BUFFER, metavar="NS",
+                   help=f"what one buffer adds to a path, in ns (default {PER_BUFFER})")
+    p.add_argument("--margin", type=float, default=0.0, metavar="NS",
+                   help="pad every endpoint with less hold slack than this, up to it (default 0)")
+    p.add_argument("--max-buffers", type=int, default=MAX_PAD,
+                   help=f"buffers in front of one endpoint at most (default {MAX_PAD})")
+    p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
+    p.set_defaults(fn=cmd_hold)
+
     p = sub.add_parser("def", help="write the fabric with a placed design on it as a DEF")
     p.add_argument("tile", help="tile description (YAML)")
     p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
@@ -284,6 +335,7 @@ def main(argv=None) -> int:
     p.add_argument("-o", "--out", required=True, help="the DEF to write")
     p.add_argument("--clock", help="the clock tree sasic clock wrote; the DEF then has the clock net cut at its buffers")
     p.add_argument("--repair", help="the repair sasic repair wrote; the DEF then has the nets it cut in pieces")
+    p.add_argument("--hold", help="the padding sasic hold wrote; the DEF then has its buffers in front of the endpoints")
     p.add_argument("--tie", action="store_true",
                    help="hold every input nothing drives high or low, from a tie cell of its tile")
     p.add_argument("--no-power", action="store_true", help="leave the power grid out of the DEF")

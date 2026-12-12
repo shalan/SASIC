@@ -15,7 +15,7 @@ Complete guide for designing with the SASIC (Structured ASIC) platform using Sky
 2. [Phase 1: Fabric Definition](#phase-1-fabric-definition)
 3. [Phase 2: Design Preparation](#phase-2-design-preparation)
 4. [Phase 3: Synthesis & Technology Mapping](#phase-3-synthesis--technology-mapping)
-5. [Phase 4: Placement](#phase-4-placement)
+5. [Phase 4: Placement](#phase-4-placement) (clock tree, fanout repair, tie-off, hold padding)
 6. [Phase 5: Verification & Export](#phase-5-verification--export)
 7. [Complete Flow Example](#complete-flow-example)
 8. [Troubleshooting](#troubleshooting)
@@ -792,7 +792,7 @@ sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json ou
     --clock output/arith.clock.json --repair output/arith.repair.json --tie -o output/arith.def
 ```
 
-`--clock`, `--repair` and `--tie` are each optional. Without `--clock`, the DEF has the clock as one net from
+`--clock`, `--repair`, `--hold` and `--tie` are each optional. Without `--clock`, the DEF has the clock as one net from
 the pin to every flip-flop; without `--repair`, every net is as the netlist has it; without `--tie`, inputs
 that nothing drives are left open.
 
@@ -842,6 +842,7 @@ on one laptop: 104.8 mm at 300 moves per cell (about 5 s), 83.0 mm at 1000 (16 s
 arith.place.json         # which fabric cell each cell of the design is on, and the fabric's size
 arith.clock.json         # the clock tree: what the clock pin and each buffer used drives (section 4.8)
 arith.repair.json        # the nets that were cut and the pieces each now consists of (section 4.9)
+arith.hold.json          # only after sasic hold: the endpoints padded against hold, and their buffers (section 4.11)
 arith.def                # the fabric with the design on it
 ```
 
@@ -1084,6 +1085,57 @@ and from 56,499 to 0 for the Z80, and the timing figures do not change.
 
 With clock tree, repair and ties together, `arith` and the 6502 on 10 × 10 tiles go through OpenROAD's global
 and detailed routing with no violations. The Z80 on 20 × 20 has not been routed.
+
+### 4.11 Hold Padding
+
+A flip-flop fails hold when its data input changes too soon after the clock edge: the new value overtakes the
+old one before it is captured. It happens on short paths, one flip-flop straight into the next, when the clock
+reaches the second later than the first. The cure is delay on the data path, and on a fabric delay is a spare
+buffer.
+
+Whether an endpoint fails is for a timer to say, with the clock tree and the wires in; `sasic` has no timer.
+`sasic hold` takes the timer's answer, an endpoint and its hold slack in ns to a line, and writes a padding:
+
+```bash
+sasic hold fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json output/6502.place.json sta.log \
+    --repair output/6502.repair.json -o output/6502.hold.json
+```
+
+```
+sasic_top on nand2_11x66_10x10: 73 endpoints with hold slack under 0 ns, 73 padded with 73 of the 406 free buffers -> output/6502.hold.json
+```
+
+`sasic def --hold output/6502.hold.json` then writes each padded endpoint behind its buffers. For a flip-flop
+`ff3` whose `D` was on net `n42`, padded with one buffer:
+
+```
+- n42 ( u7 Y ) ( u9 A ) ( T3Y8__R6_B2R A ) ;
+- n42_T3Y8__R6_B2R ( T3Y8__R6_B2R X ) ( ff3 D ) ;
+```
+
+**The slacks.** Any text with `ENDPOINT SLACK` lines will do. A log is read as it is when it has lines of the
+form `@@ hold_violation ENDPOINT SLACK`, and then only those count. OpenROAD names instances without the
+backslashes Yosys gives them, so names are compared without backslashes.
+
+**How many buffers.** Enough to bring the endpoint up to `--margin` (0 ns by default) at `--per-buffer` ns each
+(0.1 by default, about what a `buf_2` and a short wire add at the typical corner), and `--max-buffers` at most
+(8).
+
+**Which buffers.** The free buffer cells nearest the endpoint, the worst endpoint choosing first. The buffers of
+a repair are not free, which is why `sasic hold` takes `--repair`. Only the endpoint is moved behind the
+buffers; its net's other loads see what they saw, so setup elsewhere is not touched.
+
+**What is left.** An endpoint that is not a driven input of one of the design's cells, one on the clock, and
+one no buffer is free for are named in a warning and left.
+
+**A second pass.** A buffer's delay is an estimate, so the padded DEF is timed again. If endpoints still fail,
+`sasic hold --add output/6502.hold.json` with the new slacks puts more buffers on top of the ones the file has.
+
+**Measured.** At the typical corner none of the three designs fails hold (the 6502 has 0.66 ns to spare), so
+the 6502 was timed with 0.75 ns of extra hold uncertainty: 73 endpoints fail, the worst by 0.089 ns. One pass
+puts 73 buffers in front of them; timed again with the same uncertainty no endpoint fails (the worst has
+0.004 ns), and setup slack is 13.243 ns before and after. That margin is thin: a padding sized with
+`--margin 0.05` would have used two buffers on the worst endpoints.
 
 ---
 

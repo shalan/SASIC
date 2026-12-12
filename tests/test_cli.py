@@ -8,6 +8,7 @@ import unittest
 from sasic.clock import build_clock, clock_spec, drives, layout, read_tree
 from sasic.defout import design_nets, fabric_def, placed_def
 from sasic.fabric import build_fabric
+from sasic.hold import read_hold
 from sasic.netlist import Netlist, load_netlist
 from sasic.pins import plan
 from sasic.place import PlacementError, constructive, read_placement, wirelength
@@ -323,6 +324,39 @@ class CliTest(unittest.TestCase):
             self.assertRegex(out, r"the design's, \d+ open inputs tied, ")
             with open(out_def) as fh:
                 self.assertEqual(fh.read(), placed_def(f, pins, n, pl, tie=True))
+
+            # hold padding: the endpoints a timer names get spare buffers, and a second pass adds to the first
+            hold, slacks = os.path.join(d, "h.json"), os.path.join(d, "sta.log")
+            ffs = [i for i, typ in n.cells.items() if typ == P + "dfbbp_1"]
+            with open(slacks, "w") as fh:
+                fh.write(f"@@ hold_wns -0.15\n@@ hold_violation {ffs[0]}/D -0.15\n@@ hold_violation {ffs[1]}/D -0.05\n"
+                         f"@@ hold_violation {ffs[0]}/SET_B -0.01\n")
+            rc, out, err = sasic("hold", tile, design, placement, slacks, "--repair", repair, "-o", hold)
+            self.assertEqual(rc, 0)
+            self.assertEqual(out, "sasic_top on nand2_11x66_3x3: 3 endpoints with hold slack under 0 ns, 2 padded with "
+                                  f"3 of the 39 free buffers -> {hold}\n")
+            self.assertEqual(err, f"sasic: warning: {ffs[0]}/SET_B (-0.01 ns) is left as it is: nothing drives it\n")
+            pad = read_hold(hold, f, pins, n, pl, rep)
+            self.assertEqual({k: len(v) for k, v in pad.pads.items()}, {(ffs[0], "D"): 2, (ffs[1], "D"): 1})
+            rc, out, err = sasic("def", tile, design, placement, "--clock", clock, "--repair", repair, "--hold", hold,
+                                 "--tie", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertIn(", 2 buffers on 1 repeated net, 3 buffers in front of 2 endpoints, ", out)
+            with open(out_def) as fh:
+                self.assertEqual(fh.read(), placed_def(f, pins, n, pl, tree, rep, tie=True, hold=pad))
+            with open(slacks, "w") as fh:
+                fh.write(f"{ffs[0]}/D -0.02\n")
+            rc, out, err = sasic("hold", tile, design, placement, slacks, "--repair", repair, "--add", hold, "-o", hold)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(out, "sasic_top on nand2_11x66_3x3: 1 endpoint with hold slack under 0 ns, 1 padded with "
+                                  f"1 of the 36 free buffers, 4 buffers in front of 2 endpoints in all -> {hold}\n")
+            # a padding is of one placement and one repair: without the repair its buffers may be the repair's
+            with open(slacks, "w") as fh:
+                fh.write("nothing to see\n")
+            rc, out, err = sasic("hold", tile, design, placement, slacks, "-o", os.path.join(d, "h2.json"))
+            self.assertEqual((rc, out), (1, ""))
+            self.assertEqual(err, f"sasic: {slacks}: expected an endpoint and its hold slack in ns, not 'nothing to see'\n")
+            self.assertFalse(os.path.exists(os.path.join(d, "h2.json")))
 
             # the mixed-gate tile has tie cells too
             mixed_tile, small = "fabric/fabric_11x66.yaml", random_design(10)

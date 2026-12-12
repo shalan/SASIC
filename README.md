@@ -186,6 +186,9 @@ into a tree of the fabric's spare buffers. `--tie` holds every input that nothin
 cells the design does not use, high or low from a tie cell of its own tile, and moves the loads of the design's
 own constants onto tie cells of their tiles too.
 
+When a timer reports endpoints that fail hold, `sasic hold` puts spare buffers in front of each, and
+`sasic def --hold` writes them (see [tools/README.md](tools/README.md)).
+
 ### Wrapping Tiny Tapeout projects
 
 See [docs/tt_wrapping_guide.md](docs/tt_wrapping_guide.md) for instructions on adapting TT-style designs (`tt_um_*`) to the `sasic_top` interface.
