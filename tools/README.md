@@ -33,8 +33,8 @@ python3 tools/synth.py \
   -o designs/synth/arith_11x66 \
   --flatten -v
 
-# SystemVerilog designs
-python3 tools/synth.py -d designs/src/tt_warp.sv ... --sv
+# A .sv file is read as SystemVerilog; --sv reads every file that way, whatever its name
+python3 tools/synth.py -d designs/src/tt_warp.sv ...
 ```
 
 **Key flags:**
@@ -47,13 +47,15 @@ python3 tools/synth.py -d designs/src/tt_warp.sv ... --sv
 | `--fabric` | Fabric YAML (for capacity checking) |
 | `-o/--output` | Output base path |
 | `--flatten` | Flatten hierarchy before synthesis |
-| `--sv` | Enable SystemVerilog parsing |
+| `--sv` | Read every file as SystemVerilog (`.sv` files are read that way without it) |
 | `--abc-mode` | `gate_default`, `area_basic`, `area_min` |
 | `-D/--delay` | Target delay in ps |
 
 **Outputs:** `{output}_mapped.json`, `{output}_mapped.v`, `{output}_mapped.blif`
 
 **Exit codes:** 0 = success, 2 = capacity overflow, 3 = $lut detected (ABC failure)
+
+`synthesis.log` and `techmap_whitelist.v` are written to the directory `synth.py` runs in.
 
 ---
 
@@ -62,14 +64,17 @@ python3 tools/synth.py -d designs/src/tt_warp.sv ... --sv
 Auto-discovers all `.v` and `.sv` designs in `designs/src/` and synthesizes each.
 
 ```bash
-# Default fabric
-./tools/synthesize_all.sh fabric_11x66
+# NAND2-only fabric (the default)
+./tools/synthesize_all.sh
 
-# NAND2-only fabric
-./tools/synthesize_all.sh nand2_11x66
+# Mixed-gate fabric
+./tools/synthesize_all.sh fabric_11x66
 ```
 
-Per-design flags (e.g., `--sv` for SystemVerilog) are configured via the `DESIGN_FLAGS` associative array at the top of the script.
+A `.sv` file is synthesized as SystemVerilog. Flags another design needs go in the `design_flags` function at
+the top of the script. The summary gives each design as `OK`, `OVER` (it synthesizes but needs more cells of
+some type than the fabric has) or `FAIL`, and the script exits with 1 only when a design failed. It runs under
+the bash 3.2 that macOS ships.
 
 ---
 

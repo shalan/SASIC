@@ -580,60 +580,65 @@ endmodule
 
 ### 3.1 Synthesis Overview
 
-The synthesis phase:
-1. Reads your Verilog design
-2. Elaborates the hierarchy
-3. Optimizes logic
-4. Maps to fabric cells using technology mapping rules
-5. Outputs a JSON netlist
+`tools/synth.py` runs Yosys and ABC on the design and checks the result against the fabric:
+
+1. Reads the Verilog (SystemVerilog for a `.sv` file) and elaborates it from `sasic_top`.
+2. Turns processes, state machines and memories into logic, and flattens the hierarchy when asked to.
+3. Maps flip-flops to the fabric's flip-flop (`dfflibmap`) and the logic to the gates in the fabric's Liberty
+   file (ABC).
+4. Puts a buffer where two names would otherwise be one wire, such as an output fed straight from an input
+   (`insbuf`), and makes every constant a tie cell (`hilomap`): the placer refuses a netlist with a constant on
+   a pin.
+5. Writes the mapped netlist and counts its cells against what the fabric has.
 
 ### 3.2 Running Synthesis
 
-#### Basic Command
+One design:
 
 ```bash
 python3 tools/synth.py \
-    --design designs/your_design.v \
-    --top sasic_top \
-    --liberty structured/fabric/fabric.lib \
-    --techmap structured/tech/techmap_2.v \
-    --fabric structured/fabric/fabric.yaml \
-    --output your_design
+    -d designs/src/arith.v \
+    -t sasic_top \
+    -l fabric/nand2_11x66.lib \
+    -m tech/techmap_2.v \
+    --fabric fabric/nand2_11x66.yaml \
+    -o designs/synth/arith_nand2_11x66 \
+    --flatten -v
 ```
 
-#### Full Command with Options
+Every design in `designs/src/`, for one fabric:
 
 ```bash
-python3 tools/synth.py \
-    --design designs/your_design.v \
-    --top sasic_top \
-    --liberty structured/fabric/fabric.lib \
-    --techmap structured/tech/techmap_2.v \
-    --fabric structured/fabric/fabric.yaml \
-    --output your_design \
-    --dff-liberty structured/tech/sasic.lib \
-    --flatten \
-    --abc-mode area_basic \
-    --clock-period 10.0 \
-    --verbose
+./tools/synthesize_all.sh                 # nand2_11x66
+./tools/synthesize_all.sh fabric_11x66    # the mixed-gate tile
+make synth                                # the same as the first
 ```
+
+The batch names its outputs `designs/synth/<design>_<fabric>_mapped.json`, which is where `make place` looks
+for them. It ends with a line a design: `OK`, `OVER` for a design that synthesizes but needs more cells of some
+type than the fabric has, or `FAIL`.
+
+**SystemVerilog.** A file whose name ends in `.sv` is read with `read_verilog -sv`, by `synth.py` and so by the
+batch; `--sv` reads every file that way whatever its name. `designs/src/tt_warp.sv` needs it: it uses static
+casts (`1'(...)`), which plain Verilog does not have.
 
 ### 3.3 Synthesis Parameters
 
 | Parameter | Required | Default | Description |
 |-----------|----------|---------|-------------|
-| `--design` | Yes | - | Input Verilog file(s) |
-| `--top` | Yes | - | Top module name (`sasic_top`) |
-| `--liberty` | Yes | - | Fabric library for ABC |
-| `--techmap` | Yes | - | Technology mapping rules |
-| `--fabric` | Recommended | - | Fabric YAML for capacity check |
-| `--output` | No | `<top>` | Output basename |
-| `--dff-liberty` | No | `--liberty` | Library for DFF mapping |
-| `--flatten` | No | False | Flatten hierarchy |
+| `-d`, `--design` | Yes | - | Input Verilog or SystemVerilog file(s) |
+| `-t`, `--top` | Yes | - | Top module name (`sasic_top`) |
+| `-l`, `--liberty` | Yes | - | The fabric's Liberty file, for ABC (`fabric/<tile>.lib`) |
+| `-m`, `--techmap` | Yes | - | Technology mapping rules (`tech/techmap_2.v`) |
+| `--fabric` | Recommended | - | Tile description, for the capacity check |
+| `-o`, `--output` | No | `<top>` | Output base name |
+| `--dff-liberty` | No | `--liberty` | Liberty file for flip-flop mapping |
+| `--flatten` | No | False | Flatten the hierarchy |
+| `--sv` | No | False | Read every file as SystemVerilog (`.sv` files are read that way without it) |
 | `--abc-mode` | No | `gate_default` | ABC optimization mode |
 | `--clock-period` | No | - | Clock period in ns |
-| `--delay` | No | 7500 | ABC delay in ps |
-| `--verbose` | No | False | Enable verbose output |
+| `-D`, `--delay` | No | 7500 | ABC delay target in ps |
+| `-v`, `--verbose` | No | False | Verbose output |
 
 ### 3.4 ABC Optimization Modes
 
@@ -645,77 +650,77 @@ python3 tools/synth.py \
 
 ### 3.5 Technology Mapping
 
-The `techmap_2.v` file defines how high-level operations map to fabric cells:
+The cells a design can be mapped to are the ones in the fabric's Liberty file: `nand2_2`, `inv_2`, `buf_2` and
+`dfbbp_1` for `nand2_11x66`, and `nor2_2` and `nand3_2` as well for `fabric_11x66`. ABC builds everything,
+adders included, from those gates.
 
-#### Arithmetic Mapping (from `tech/techmap_2.v`)
-
-```
-Half Adder (HA):
-  A ⊕ B (XOR)  → sky130_fd_sc_hd__ha_2.SUM
-  A · B (AND)  → sky130_fd_sc_hd__ha_2.COUT
-
-Full Adder (FA):
-  2× HA + 1× OR2
-  - HA1: sum1 = A ⊕ B, c1 = A · B
-  - HA2: sum = sum1 ⊕ Cin, c2 = sum1 · Cin
-  - OR2: Cout = c1 | c2
-
-Adder Chain:
-  - LSB: Half Adder (no carry in)
-  - MSBs: Full Adders (ripple carry)
-
-Subtraction:
-  - A - B = A + (~B) + 1
-  - Uses FA chain with inverted B
-```
+`tech/techmap_2.v` holds rules that map adders onto half-adder cells (`ha_2`) and an OR gate. Neither tile in
+`fabric/` has those cells, and with the present script no rule of the file fires: arithmetic is already in
+gates when the file is read. A mapped netlist has none of its cells. The file is kept for a tile that has
+half adders.
 
 ### 3.6 Output Files
 
-After synthesis, you'll get:
+```
+designs/synth/arith_nand2_11x66_mapped.json   # the mapped netlist, which sasic place reads
+designs/synth/arith_nand2_11x66_mapped.v      # the same as structural Verilog
+designs/synth/arith_nand2_11x66_mapped.blif   # and as BLIF
+synthesis.log                                 # Yosys's log, in the directory synth.py ran in
+techmap_whitelist.v                           # the techmap rules in use, in the same directory
+```
 
-```
-your_design.json              # Mapped netlist (JSON format)
-your_design.log               # Synthesis log
-techmap_whitelist.v           # Filtered techmap rules
-```
+`sasic place` takes the JSON or the Verilog (section 4.4). Use the same one for every later step: Yosys numbers
+the cells anew in the Verilog it writes, so the two files name them differently.
 
 ### 3.7 Checking the Output
 
-#### Verify Netlist Format
-
-```bash
-python3 -c "
-import json
-with open('your_design.json') as f:
-    data = json.load(f)
-    print('Creator:', data['creator'])
-    print('Modules:', list(data['modules'].keys()))
-    module = data['modules']['sasic_top']
-    print('Number of cells:', len(module['cells']))
-    print('Number of ports:', len(module['ports']))
-"
-```
-
-#### Check Utilization
-
-The synthesis tool reports utilization:
+`synth.py` ends with the cells the design needs against what the fabric has:
 
 ```
-Fabric capacity:  100000 site-widths
-Design area:      45000 site-widths (45.0% utilization)
+Mapped cell usage (by type):
+  sky130_fd_sc_hd__buf_2           : 717
+  sky130_fd_sc_hd__conb_1          : 3
+  sky130_fd_sc_hd__dfbbp_1         : 261
+  sky130_fd_sc_hd__inv_2           : 2677
+  sky130_fd_sc_hd__nand2_2         : 6465
+
+Resources vs Capacity (excluding non-functional classes):
+  sky130_fd_sc_hd__buf_2           : 717/5120 (14%)
+  sky130_fd_sc_hd__dfbbp_1         : 261/8192 (3%)
+  sky130_fd_sc_hd__inv_2           : 2677/19456 (14%)
+  sky130_fd_sc_hd__nand2_2         : 6465/67584 (10%)
+
+Functional area utilization (site-widths): 50010/647168 (7.7%)
+
+Capacity check: OK
 ```
 
-**Target: 50-70% utilization** for good routability
+The capacity is that of the fabric the tile file describes, 32 × 32 tiles. A smaller fabric
+(`sasic place --cols --rows`) has proportionally less, and `sasic place` checks the design against the fabric it
+is given.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | Synthesized, and it fits |
+| 2 | Synthesized, but it needs more cells of some type than the fabric has |
+| 3 | `$lut` cells are left: ABC could not map the logic |
+| other | Yosys failed; see `synthesis.log` |
 
 ### 3.8 Common Synthesis Issues
 
+#### Issue: a syntax error in a file that is SystemVerilog
+
+```
+designs/src/tt_warp.v:276: ERROR: Static cast is only supported in SystemVerilog mode.
+```
+
+**Solution:** name the file `.sv`, or pass `--sv`.
+
 #### Issue: Port Name Mismatch
 
-```
-ERROR: Port 'in_0' not found in module 'sasic_top'
-```
+`sasic place` refuses a design with a port the fabric has no pin for, or one of the wrong direction.
 
-**Solution:** Ensure your module has all 122 ports with exact names.
+**Solution:** give the module exactly the 122 ports of section 2.1, with those names.
 
 #### Issue: Unmapped Cells
 
@@ -726,29 +731,29 @@ ERROR: $lut cells remain after technology mapping
 **Solution:**
 - Avoid `case` statements with `x` or `z`
 - Use explicit logic equations
-- Add `--flatten` flag
+- Add `--flatten`
 
-#### Issue: High Utilization
+#### Issue: Capacity
 
 ```
-WARNING: Design exceeds 80% utilization
+  sky130_fd_sc_hd__nand2_2         : 92715/67584 (137%)  **OVER**
+ERROR: Fabric capacity violations detected.
 ```
 
 **Solution:**
-- Use `--abc-mode area_min`
-- Simplify logic
-- Add pipeline stages to reduce combinational cells
+- Try `--abc-mode area_min`
+- Try the other tile: `fabric_11x66` has NOR2 and NAND3 gates, which pack some logic more densely, and half
+  the flip-flops
+- Simplify the logic
 
 #### Issue: Latch Inference
 
-```
-WARNING: Inferred latch for signal 'q'
-```
+Yosys warns of a latch when a combinational block leaves a signal unassigned on some path. The fabric has no
+latch cell, so the design then cannot be mapped.
 
 **Solution:**
-- Always assign in `always @(posedge clk)` blocks
-- Provide default assignments in all branches
-- Use `(* latch_free *)` attribute
+- Assign registers only in `always @(posedge clk)` blocks
+- Give every signal of a combinational block a default value at its top
 
 ---
 

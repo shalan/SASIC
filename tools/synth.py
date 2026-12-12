@@ -130,7 +130,7 @@ def parse_args():
     p.add_argument("--flatten", action="store_true", help="Add explicit 'flatten'")
     p.add_argument("--no-techmap-filter", action="store_true",
                    help="Do NOT filter/whitelist the techmap file (debug)")
-    p.add_argument("--sv", action="store_true", help="Enable SystemVerilog mode (read_verilog -sv)")
+    p.add_argument("--sv", action="store_true", help="Read every design file as SystemVerilog (read_verilog -sv); .sv files are read that way without it")
     p.add_argument("--echo-ys", action="store_true", help="Print generated Yosys script")
     p.add_argument("--keep-ys", action="store_true", help="Keep the temp .ys file")
     p.add_argument("--verbose", "-v", action="store_true", help="Verbose logging")
@@ -332,8 +332,8 @@ def build_yosys_script(designs: List[str], top: str, techmap: str, liberty: str,
                        insbuf_cell: str = "sky130_fd_sc_hd__buf_2",
                        insbuf_in: str = "A", insbuf_out: str = "X",
                        sv: bool = False) -> str:
-    sv_flag = " -sv" if sv else ""
-    reads = "\n".join(f'read_verilog{sv_flag} "{f}"' for f in designs)
+    # a .sv file is SystemVerilog whether or not --sv was given; --sv reads every file that way
+    reads = "\n".join(f'read_verilog{" -sv" if sv or str(f).lower().endswith(".sv") else ""} "{f}"' for f in designs)
     flatten_block = "flatten\nopt_clean -purge\nopt\n" if flatten else ""
 
     if abc_script:

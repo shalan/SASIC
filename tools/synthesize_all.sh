@@ -25,11 +25,14 @@ if [ ! -f "$FABRIC_YAML" ]; then
     echo "ERROR: Fabric YAML not found: $FABRIC_YAML" >&2; exit 1
 fi
 
-# Per-design extra flags (associative array)
-# Add entries here for designs that need special flags (e.g., --sv for SystemVerilog)
-declare -A DESIGN_FLAGS
-DESIGN_FLAGS["tt_warp.sv"]="--sv"
-DESIGN_FLAGS["tt_mult_uart_spi.sv"]="--sv"
+# Extra synth.py flags for a design file. A .sv file is read as SystemVerilog; add a case here for a design
+# that needs anything else. (A case statement, not an associative array: macOS ships bash 3.2, which has none.)
+design_flags() {
+    case "$1" in
+        *.sv) echo "--sv" ;;
+        *)    echo "" ;;
+    esac
+}
 
 # Auto-discover designs: all .v and .sv files in DESIGN_DIR
 DESIGNS=()
@@ -58,10 +61,11 @@ echo "========================================"
 
 RESULTS=()
 PASS=0
+OVER=0
 FAIL=0
 
 for design in "${DESIGNS[@]}"; do
-    flags="${DESIGN_FLAGS[$design]:-}"
+    flags="$(design_flags "$design")"
     ext="${design##*.}"
     name=$(basename "$design" ".$ext")
     out_tag="${name}_${FABRIC_NAME}"
@@ -95,6 +99,12 @@ for design in "${DESIGNS[@]}"; do
         echo "OK $name: SUCCESS (${DURATION}s)"
         RESULTS+=("OK  $name (${DURATION}s)")
         PASS=$((PASS + 1))
+    elif [ $EXIT_CODE -eq 2 ]; then
+        # synth.py's exit code for a design that synthesizes but needs more cells than the fabric has
+        echo ""
+        echo "OVER $name: DOES NOT FIT (${DURATION}s)"
+        RESULTS+=("OVER $name (${DURATION}s)")
+        OVER=$((OVER + 1))
     else
         echo ""
         echo "FAIL $name: FAILED (${DURATION}s)"
@@ -105,9 +115,12 @@ done
 
 echo ""
 echo "========================================"
-echo "Synthesis Summary [${FABRIC_NAME}]: ${PASS} passed, ${FAIL} failed / ${#DESIGNS[@]} total"
+echo "Synthesis Summary [${FABRIC_NAME}]: ${PASS} fit, ${OVER} do not fit, ${FAIL} failed / ${#DESIGNS[@]} total"
 echo "========================================"
 for result in "${RESULTS[@]}"; do
     echo "  $result"
 done
 echo "========================================"
+
+# a design that does not fit is a result, not an error; a design that could not be synthesized is one
+[ "$FAIL" -eq 0 ]
