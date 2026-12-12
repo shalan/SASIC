@@ -77,8 +77,9 @@ gates as well.
 sasic/
   designs/
     src/              Verilog/SV source files (sasic_top wrapper)
-    synth/            Synthesis output (mapped .json and .v netlists)
-  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, power grid, placement, clock tree, repair, tie-off, DEF
+    synth/            Synthesis output (mapped .json and .v netlists; not in git)
+  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, power grid, placement,
+                        clock tree, repair, hold padding, tie-off, DEF, pictures
   tests/                Unit tests (`python -m unittest discover -s tests`)
   fabric/
     fabric_11x66.yaml     Mixed-gate tile layout definition
@@ -96,7 +97,7 @@ sasic/
     resource_report.py    Fabric utilization reporting
     draw-tile.py          Tile layout visualization
     draw-fp.py            Interactive floorplan viewer
-  docs/                 Flow documentation, design guides, tile images
+  docs/                 Flow guide (STRUCTURED_ASIC_FLOW.md), design guides, pictures
 ```
 
 ## Quick Start
@@ -105,7 +106,8 @@ sasic/
 
 - [Yosys](https://github.com/YosysHQ/yosys) (>= 0.40)
 - Python 3.10+; `pip install -e .` installs the `sasic` command and PyYAML
-- matplotlib (optional, for visualization: `pip install matplotlib`)
+- matplotlib, only for `tools/draw-tile.py` (`pip install matplotlib`); `sasic draw` needs nothing
+- OpenROAD and KLayout, to time, route and check a placed DEF (they are not needed to make one)
 
 ### Synthesize a single design
 
