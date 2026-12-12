@@ -75,6 +75,8 @@ sasic/
   designs/
     src/              Verilog/SV source files (sasic_top wrapper)
     synth/            Synthesis output (mapped .json and .v netlists)
+  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, DEF
+  tests/                Unit tests (`python -m unittest discover -s tests`)
   fabric/
     fabric_11x66.yaml     Mixed-gate tile layout definition
     fabric_11x66.lib      Liberty timing library (7 cells)
@@ -89,14 +91,10 @@ sasic/
     synth.py              Yosys synthesis wrapper
     synthesize_all.sh     Batch synthesis for all designs
     place.py              Placement solver (Hungarian + SA)
-    gen_pins_yaml.py      Die-edge pin placement generator
-    gen_fabric_cells_by_tile.py   Tile-to-die cell position export
     resource_report.py    Fabric utilization reporting
     draw-tile.py          Tile layout visualization
     draw-fp.py            Interactive floorplan viewer
     visualize_placement.py  Placement visualization
-    check_pin_tracks.py   Pin-to-track alignment validation
-    check_pin_overlap.py  Pin overlap detection
   docs/                 Flow documentation, design guides, tile images
 ```
 
@@ -105,7 +103,7 @@ sasic/
 ### Prerequisites
 
 - [Yosys](https://github.com/YosysHQ/yosys) (>= 0.40)
-- Python 3.8+ with PyYAML (`pip install pyyaml`)
+- Python 3.10+; `pip install -e .` installs the `sasic` command and PyYAML
 - matplotlib (optional, for visualization: `pip install matplotlib`)
 
 ### Synthesize a single design
@@ -131,22 +129,23 @@ python3 tools/synth.py \
 ./tools/synthesize_all.sh fabric_11x66
 ```
 
-### Generate auxiliary files
+### Build a fabric
 
 ```bash
-# Pin placement
-python3 tools/gen_pins_yaml.py \
-  --fabric fabric/nand2_11x66.yaml \
-  --out output/pins.yaml
+# Is the tile description sound? (cells inside the tile, no overlaps, no empty sites)
+sasic check fabric/nand2_11x66.yaml
 
-# Cell positions (for placement)
-python3 tools/gen_fabric_cells_by_tile.py \
-  --fabric fabric/nand2_11x66.yaml \
-  --out output/fabric_cells.yaml
+# The fabric as a DEF: die, rows, every cell fixed in place, and the 122 pins on routing tracks
+sasic fabric fabric/nand2_11x66.yaml -o output/nand2_32x32.def             # 32 x 32 tiles, as the tile file says
+sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def # any other size
 
 # Tile layout image
 python3 tools/draw-tile.py fabric/fabric_11x66.yaml -o docs/tile_11x66.png
 ```
+
+Rows alternate N and FS over the whole fabric. The tiles are 11 rows tall, so every other row of tiles is
+flipped: otherwise the top row of one tile and the bottom row of the next would face the same way, with one
+row's power rail on the other's ground rail.
 
 ### Wrapping Tiny Tapeout projects
 

@@ -19,3 +19,8 @@ fabric/fabric_cells.yaml
 
 # Claude Code
 .claude/
+
+# Packaging
+*.egg-info/
+build/
+dist/

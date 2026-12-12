@@ -1,30 +1,23 @@
-TECHLEF      = tech/sky130_fd_sc_hd.tlef
 SRC_DIR      = designs/src
 SYNTH_DIR    = designs/synth
 
-.PHONY: all synth clean gen-pins gen-cells gen-tile-images
+.PHONY: all synth clean fabric test gen-tile-images
 
 all: synth
 
 synth:
 	./tools/synthesize_all.sh
 
-# Generate pin placement YAML for a given fabric
-# Usage: make gen-pins FABRIC=fabric/fabric_11x66.yaml
-gen-pins:
-	@test -n "$(FABRIC)" || (echo "Usage: make gen-pins FABRIC=fabric/<name>.yaml" && exit 1)
-	python3 tools/gen_pins_yaml.py \
-		--fabric $(FABRIC) \
-		--techlef $(TECHLEF) \
-		--out $(dir $(FABRIC))pins_$(notdir $(basename $(FABRIC))).yaml
+# Build a fabric DEF (rows, cells, pins) from a tile description
+# Usage: make fabric FABRIC=fabric/nand2_11x66.yaml [COLS=10 ROWS=10]
+fabric:
+	@test -n "$(FABRIC)" || (echo "Usage: make fabric FABRIC=fabric/<name>.yaml [COLS=n ROWS=m]" && exit 1)
+	@mkdir -p output
+	python3 -m sasic fabric $(FABRIC) $(if $(COLS),--cols $(COLS)) $(if $(ROWS),--rows $(ROWS)) \
+		-o output/$(notdir $(basename $(FABRIC))).def
 
-# Generate tile-organized cell positions YAML for a given fabric
-# Usage: make gen-cells FABRIC=fabric/fabric_11x66.yaml
-gen-cells:
-	@test -n "$(FABRIC)" || (echo "Usage: make gen-cells FABRIC=fabric/<name>.yaml" && exit 1)
-	python3 tools/gen_fabric_cells_by_tile.py \
-		--fabric $(FABRIC) \
-		--out $(dir $(FABRIC))cells_$(notdir $(basename $(FABRIC))).yaml
+test:
+	python3 -m unittest discover -s tests
 
 # Generate tile layout images for all fabric definitions
 gen-tile-images:

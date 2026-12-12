@@ -1,14 +1,14 @@
 # SASIC Tools
 
-Tool suite for the Sky130 Structured ASIC flow: synthesis, placement, pin generation, visualization, and validation.
+Scripts for the Sky130 Structured ASIC flow: synthesis, placement, visualization and reporting. Fabrics
+themselves (cells, rows, pins) are built by the `sasic` command, see below.
 
 ## Flow Overview
 
 ```
-fabric.yaml ─┬─► gen_fabric_cells_by_tile.py ──► fabric_cells.yaml ──┐
-             ├─► gen_pins_yaml.py ──────────────► pins.yaml ─────────┤
-             └─► draw-tile.py ──────────────────► tile.png           │
-                                                                     │
+fabric.yaml ─┬─► sasic fabric ──► fabric.def (rows, cells, pins)
+             └─► draw-tile.py ──► tile.png
+
 design.v ────► synth.py ──► mapped.json ──► place.py ──► placement.yaml
                                                 │
                                                 ├──► visualize_placement.py
@@ -95,30 +95,34 @@ python3 tools/place.py \
 
 ---
 
-### gen_pins_yaml.py — Pin Placement Generator
+### sasic — Fabric Generator
 
-Generates die-edge pin positions snapped to met2/met3 routing tracks.
-
-```bash
-python3 tools/gen_pins_yaml.py \
-  --fabric fabric/fabric_11x66.yaml \
-  --out output/pins.yaml \
-  --out-def output/pins.def \
-  --techlef tech/sky130_fd_sc_hd.tlef
-```
-
----
-
-### gen_fabric_cells_by_tile.py — Fabric Cell Position Generator
-
-Converts the fabric tile definition into die-absolute cell positions.
+Installed with the repository (`pip install -e .`); the code is in `sasic/`.
 
 ```bash
-python3 tools/gen_fabric_cells_by_tile.py \
-  --fabric fabric/fabric_11x66.yaml \
-  --out output/fabric_cells.yaml \
-  --die-margin-um 5.0
+sasic check  fabric/nand2_11x66.yaml
+sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def
 ```
+
+| Flag | Description |
+|------|-------------|
+| `--cols`, `--rows` | Fabric size in tiles (default: `tiles_x`, `tiles_y` of the tile file) |
+| `--margin-sites`, `--margin-rows` | Margin between die edge and cells, in sites and rows (default 10 and 2: 4.6 µm and 5.44 µm) |
+| `--name` | DEF design name (default `<tile>_<cols>x<rows>`) |
+
+`check` reports cells outside the tile, overlapping cells and empty sites. `fabric` writes one DEF:
+
+- **Rows** alternate N and FS over the whole fabric, across tile boundaries too.
+- **Cells** are named `T<col>Y<row>__<template_name>`, with `_0`, `_1`, … appended for a repeated entry, and are `FIXED`.
+- **Pins** follow the `sasic_top` interface: groups 0–9 on the left edge (bottom to top), 10–19 on the top
+  (left to right), 20–29 on the right (top to bottom), 30–39 on the bottom (right to left), `clk` in the middle
+  of the bottom edge and `rst_n` in the middle of the top. Top and bottom pins are on met2 tracks, side pins on
+  met3 tracks; `in`, `out` and `oeb` of a group are two tracks apart. A die too small to give every pin its own
+  track is refused.
+
+It replaces `gen_fabric_cells_by_tile.py`, `gen_pins_yaml.py`, `check_pin_tracks.py` and `check_pin_overlap.py`.
+`place.py`, `draw-fp.py` and `visualize_placement.py` still read the `fabric_cells.yaml` and `pins.yaml` files
+those scripts wrote, which nothing produces any more; they are due to be replaced.
 
 ---
 
@@ -150,33 +154,6 @@ python3 tools/visualize_placement.py \
   --pins output/pins.yaml \
   --fabric fabric/fabric_11x66.yaml \
   --output docs/arith_placed.png
-```
-
----
-
-## Validation Tools
-
-### check_pin_tracks.py — Pin Track Alignment Check
-
-Verifies all pins are aligned with routing tracks. Supports tech LEF or manual track values.
-
-```bash
-# Using Sky130 defaults
-python3 tools/check_pin_tracks.py output/pins.yaml
-
-# Using tech LEF
-python3 tools/check_pin_tracks.py output/pins.yaml --techlef tech/sky130_fd_sc_hd.tlef
-
-# Manual track values
-python3 tools/check_pin_tracks.py output/pins.yaml --met2-start 0.23 --met2-step 0.46
-```
-
-### check_pin_overlap.py — Pin Overlap Detection
-
-Detects coordinate collisions in pin placement. Distinguishes intentional triads (in/out/oeb groups) from errors.
-
-```bash
-python3 tools/check_pin_overlap.py output/pins.yaml
 ```
 
 ---

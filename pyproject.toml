@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sasic"
+version = "0.1.0"
+description = "Structured-ASIC fabrics on SKY130, and the flow that puts a design on one."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=5.4"]
+
+[project.scripts]
+sasic = "sasic.cli:main"
+
+[tool.setuptools]
+packages = ["sasic"]
