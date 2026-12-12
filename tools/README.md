@@ -231,6 +231,9 @@ open (18,307 of them for `arith` on 10 × 10 tiles). Each is put on a net `tie_h
 - **Tie cells.** The cell types with a `hi` or `lo` pin (`conb_1`). A tie wire never leaves its tile: each input
   goes to the nearest tie output of its tile that has room (32 inputs an output), a free output before one the
   design already uses for a constant.
+- **The design's constants.** A load of a constant net that sits in another tile than its tie cell is taken off
+  the net and held, at the same level, by a tie cell of its own tile. The design's tie cell keeps the loads in
+  its own tile and its ports.
 - **Too few.** A tile whose tie cells cannot hold its open inputs is an error. Both tiles in `fabric/` have
   eleven tie cells, one a row, which is enough for a tile with nothing placed on it.
 

@@ -995,12 +995,13 @@ sasic repair fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json 
 ```
 
 ```
-sasic_top on nand2_11x66_10x10: 22 nets over the fanout limit of 16, 19 repeated through 40 of the 446 free buffers, 3 constants left as they are -> output/6502.repair.json
+sasic_top on nand2_11x66_10x10: 22 nets over the fanout limit of 16, 19 repeated through 40 of the 446 free buffers, 3 constants left to sasic def --tie -> output/6502.repair.json
 ```
 
 **Which nets.** Those with more loads than `--max-fanout` (16 by default), or than the `max_fanout` of the
 driver's cell type in the tile file when that is lower: a flip-flop (`dfbbp_1`) drives 8 at most. The clock is
-the clock tree's. A net a tie cell holds never switches and is left as it is.
+the clock tree's. A net a tie cell holds never switches and is left to tie-off, which spreads its loads over
+the tie cells of their own tiles (section 4.10).
 
 **The buffers.** The cells of the type marked `buffer: true` in the tile file (`buf_2`, five a tile) that the
 placement did not use. The loads of a net are grouped by where they are, and each group's buffer goes to a free
@@ -1067,6 +1068,13 @@ an unused flip-flop is held in reset (`RESET_B` low, `SET_B` high) with its cloc
 wire leaves its tile. Within a tile each input goes to the nearest tie output with room, 32 inputs an output,
 so each tie cell collects the inputs around it. An output nothing uses yet is taken before one the design
 already uses for a constant of its own; that net then takes the spare inputs at its end.
+
+**The design's own constants.** Synthesis gives a design one tie cell for all its ones and one for all its
+zeros, so a constant net can run all over the fabric: in the 6502 one tie cell holds 280 inputs. With `--tie`
+every load of such a net that sits in another tile than its tie cell is taken off it and held, at the same
+level, by a tie cell of its own tile. The design's tie cell keeps the loads in its own tile and the ports it
+drives. The 6502 has 354 such loads and `arith` 66; afterwards no tie net of either leaves its tile and none
+has more than 32 loads. The logic is the same; which tie cell holds an input is not what the netlist says.
 
 **When it cannot be done.** A tile whose tie cells cannot hold its open inputs is an error and no DEF is
 written. Both tiles in `fabric/` have enough for a tile with nothing placed on it.
@@ -1286,7 +1294,7 @@ sasic def    fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.jso
 ```
 sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 2.3 s -> arith.place.json
 sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.62 mm, latency 330.5 um, skew 41.2 um -> arith.clock.json
-sasic_top on nand2_11x66_10x10: 2 nets over the fanout limit of 16, 0 repeated through 0 of the 433 free buffers, 2 constants left as they are -> arith.repair.json
+sasic_top on nand2_11x66_10x10: 2 nets over the fanout limit of 16, 0 repeated through 0 of the 433 free buffers, 2 constants left to sasic def --tie -> arith.repair.json
 sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 1 clock buffer, 0 buffers on 0 repeated nets, 18307 open inputs tied, 606 nets -> arith.def
 ```
 

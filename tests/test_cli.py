@@ -12,7 +12,7 @@ from sasic.netlist import Netlist, load_netlist
 from sasic.pins import plan
 from sasic.place import PlacementError, constructive, read_placement, wirelength
 from sasic.repair import buffer_nets, read_repair
-from sasic.tie import open_inputs
+from sasic.tie import far_constants, open_inputs
 from sasic.tile import load_tile
 
 from test_netlist import P, module, random_design, save
@@ -369,8 +369,21 @@ class CliTest(unittest.TestCase):
             rc, out, err = sasic("repair", "fabric/nand2_11x66.yaml", design, placement, "-o", repair)
             self.assertEqual(rc, 0)
             self.assertEqual(out, "sasic_top on nand2_11x66_2x2: 2 nets over the fanout limit of 16, 0 repeated through "
-                                  f"0 of the 20 free buffers, 1 constant left as it is -> {repair}\n")
+                                  f"0 of the 20 free buffers, 1 constant left to sasic def --tie -> {repair}\n")
             self.assertEqual(err, "sasic: warning: loose (18 loads) is left as it is: nothing drives it\n")
+            # tie-off takes the constant's loads in other tiles than its tie cell, and says how many
+            out_def = os.path.join(d, "wide.def")
+            rc, out, err = sasic("def", "fabric/nand2_11x66.yaml", design, placement, "--tie", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            t, n = load_tile(NAND2), load_netlist(design)
+            f, pl = read_placement(placement, t, n)
+            far = far_constants(f, pl, n.nets)
+            self.assertTrue(0 < len(far) <= 20)
+            self.assertRegex(out, rf" open inputs tied, {len(far)} loads? of constants tied in (its own tile|their own tiles), ")
+            with open(out_def) as fh:
+                text = fh.read()
+            zero = [l for l in text.splitlines() if l.startswith("- zero ")][0]
+            self.assertEqual(zero.count("("), 1 + 20 - len(far))
 
     def test_place_and_def_errors(self):
         design = random_design(60, flops=5)
