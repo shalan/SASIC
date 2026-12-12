@@ -2,15 +2,15 @@
 
     sasic check  TILE.yaml                         is the tile description usable?
     sasic fabric TILE.yaml -o FABRIC.def           the fabric as a DEF: rows, cells and pins
-    sasic place  TILE.yaml NETLIST.json -o PLACEMENT.json
+    sasic place  TILE.yaml NETLIST -o PLACEMENT.json
                                                    put a synthesized design on the fabric
-    sasic clock  TILE.yaml NETLIST.json PLACEMENT.json -o CLOCK.json
+    sasic clock  TILE.yaml NETLIST PLACEMENT.json -o CLOCK.json
                                                    the clock tree of the placed design, on the fabric's clock cells
-    sasic repair TILE.yaml NETLIST.json PLACEMENT.json -o REPAIR.json
+    sasic repair TILE.yaml NETLIST PLACEMENT.json -o REPAIR.json
                                                    nets with too many loads, repeated through spare buffers
-    sasic hold   TILE.yaml NETLIST.json PLACEMENT.json SLACKS.txt -o HOLD.json [--add HOLD.json]
+    sasic hold   TILE.yaml NETLIST PLACEMENT.json SLACKS.txt -o HOLD.json [--add HOLD.json]
                                                    spare buffers in front of the endpoints a timer says fail hold
-    sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--clock CLOCK.json] [--repair REPAIR.json]
+    sasic def    TILE.yaml NETLIST PLACEMENT.json -o PLACED.def [--clock CLOCK.json] [--repair REPAIR.json]
                  [--hold HOLD.json] [--tie]        the fabric with the placed design on it, as a DEF
 
 ``fabric`` and ``place`` take the fabric's size: --cols N --rows M in tiles (the description's own by default) and
@@ -271,7 +271,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("place", parents=[size], help="place a synthesized design on a fabric")
     p.add_argument("tile", help="tile description (YAML)")
-    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("netlist", help="the design's netlist: Yosys JSON (write_json), or structural Verilog (.v)")
     p.add_argument("-o", "--out", required=True, help="the placement to write (JSON)")
     p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
     p.add_argument("--seed", type=int, default=1, help="seed of the annealer's random moves (default 1)")
@@ -283,7 +283,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("clock", help="build the clock tree of a placed design")
     p.add_argument("tile", help="tile description (YAML)")
-    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("netlist", help="the design's netlist: Yosys JSON (write_json), or structural Verilog (.v)")
     p.add_argument("placement", help="the placement sasic place wrote")
     p.add_argument("-o", "--out", required=True, help="the clock tree to write (JSON)")
     p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
@@ -299,7 +299,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("repair", help="repeat the nets with too many loads through spare buffers")
     p.add_argument("tile", help="tile description (YAML)")
-    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("netlist", help="the design's netlist: Yosys JSON (write_json), or structural Verilog (.v)")
     p.add_argument("placement", help="the placement sasic place wrote")
     p.add_argument("-o", "--out", required=True, help="the repair to write (JSON)")
     p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
@@ -310,7 +310,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("hold", help="pad the endpoints a timer reports as failing hold with spare buffers")
     p.add_argument("tile", help="tile description (YAML)")
-    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("netlist", help="the design's netlist: Yosys JSON (write_json), or structural Verilog (.v)")
     p.add_argument("placement", help="the placement sasic place wrote")
     p.add_argument("slacks", help="the timer's answer: an endpoint and its hold slack in ns to a line, "
                                   "or a log with '@@ hold_violation ENDPOINT SLACK' lines")
@@ -330,7 +330,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("def", help="write the fabric with a placed design on it as a DEF")
     p.add_argument("tile", help="tile description (YAML)")
-    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("netlist", help="the design's netlist: Yosys JSON (write_json), or structural Verilog (.v)")
     p.add_argument("placement", help="the placement sasic place wrote")
     p.add_argument("-o", "--out", required=True, help="the DEF to write")
     p.add_argument("--clock", help="the clock tree sasic clock wrote; the DEF then has the clock net cut at its buffers")

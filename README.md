@@ -173,6 +173,9 @@ sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json ou
   --clock output/arith.clock.json --repair output/arith.repair.json --tie -o output/arith.def
 ```
 
+The netlist can be the Yosys JSON `synth.py` writes or a structural Verilog file (`.v`): one flat module of
+cells with named connections.
+
 A first placement puts each cell near what it connects to; simulated annealing then shortens the wires
 (`--effort` moves per cell, 1000 by default). The same inputs, `--seed` and `--effort` give the same placement
 again. A design the fabric has too few cells for is refused, with what is short.

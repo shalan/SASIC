@@ -113,7 +113,8 @@ class NetlistTest(unittest.TestCase):
             load_netlist(path)
 
     def test_files_that_are_not_netlists(self):
-        path = save("module m; endmodule\n", "m.v")
+        # Verilog is known by its file name (test_verilog.py); anything else has to be JSON
+        path = save("module m; endmodule\n", "m.txt")
         with self.assertRaisesRegex(NetlistError, f"^{path}: not JSON"):
             load_netlist(path)
         path = save({"cells": {}})

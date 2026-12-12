@@ -160,7 +160,18 @@ sasic def   fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
 | `--seconds` | Anneal for this long instead; the result then depends on the machine |
 
 `place` reads the Yosys JSON netlist `synth.py` writes and puts every cell of the design on a free logic cell
-of the fabric of its own type:
+of the fabric of its own type.
+
+**Netlists.** Every command that takes a netlist reads Yosys JSON (`write_json`), or structural Verilog when the
+file's name ends in `.v`, `.vg` or `.sv`: one flat module of cell instances with named connections (`.A(n1)`),
+wires and `assign` between nets, as `write_verilog` of Yosys or OpenROAD writes it. Vectors, bit and part
+selects, concatenations and escaped names are read. Anything that is logic rather than wiring (`always`,
+operators, gate primitives, connections by position, instances of other modules) is refused with its line;
+so is a constant on a pin, which has to come from a tie cell (`hilomap`). The clock, repair and hold files name
+cells, so give every command the same netlist file: Yosys numbers its cells anew in the `_mapped.v` it writes
+(`write_verilog -norename` keeps the names of the JSON).
+
+`place` works like this:
 
 - **Fit.** Every port of the design has to be a fabric pin of the same direction, and the fabric needs as many
   cells of each type as the design. Otherwise nothing is written and the message says what is short.

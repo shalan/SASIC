@@ -1,5 +1,5 @@
 """A design's gate-level netlist, read from the JSON Yosys writes (``write_json``; the ``*_mapped.json`` of
-tools/synth.py).
+tools/synth.py), or from structural Verilog when the file's name ends in .v, .vg or .sv (see verilog.py).
 
 Every bit of a net gets one name: the port it is on if any, else the wire Yosys names it by, a name the design's
 author gave before one Yosys made up. A bit of a wider port or wire is ``name[index]``.
@@ -10,6 +10,8 @@ import json
 from dataclasses import dataclass
 
 DIRECTIONS = {"input": "INPUT", "output": "OUTPUT", "inout": "INOUT"}
+# the endings of a file that is read as structural Verilog; any other file is read as Yosys JSON
+VERILOG = (".v", ".vg", ".sv")
 
 
 class NetlistError(ValueError):
@@ -53,7 +55,11 @@ def _top(doc: dict, top: str | None, path: str) -> str:
 
 
 def load_netlist(path: str, top: str | None = None) -> Netlist:
-    """The module ``top`` of a Yosys JSON netlist: the one Yosys marked as top when ``top`` is not given."""
+    """The module ``top`` of a netlist, Yosys JSON or structural Verilog by the file's name: the one Yosys marked
+    as top, or the one no other module uses, when ``top`` is not given."""
+    if path.lower().endswith(VERILOG):
+        from .verilog import load_verilog
+        return load_verilog(path, top)
     with open(path) as f:
         try:
             doc = json.load(f)
