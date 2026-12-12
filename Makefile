@@ -16,7 +16,8 @@ fabric:
 	python3 -m sasic fabric $(FABRIC) $(if $(COLS),--cols $(COLS)) $(if $(ROWS),--rows $(ROWS)) \
 		-o output/$(notdir $(basename $(FABRIC))).def
 
-# Place a synthesized design, build its clock tree and write the placed fabric as a DEF
+# Place a synthesized design, build its clock tree, repeat its widest nets and write the placed fabric as a DEF
+# with every open input tied
 # Usage: make place DESIGN=arith [FABRIC=fabric/nand2_11x66.yaml COLS=10 ROWS=10]
 PLACE_FABRIC = $(or $(FABRIC),fabric/nand2_11x66.yaml)
 place:
@@ -26,8 +27,11 @@ place:
 		$(if $(COLS),--cols $(COLS)) $(if $(ROWS),--rows $(ROWS)) -o output/$(DESIGN).place.json
 	python3 -m sasic clock $(PLACE_FABRIC) $(SYNTH_DIR)/$(DESIGN)_$(notdir $(basename $(PLACE_FABRIC)))_mapped.json \
 		output/$(DESIGN).place.json -o output/$(DESIGN).clock.json
+	python3 -m sasic repair $(PLACE_FABRIC) $(SYNTH_DIR)/$(DESIGN)_$(notdir $(basename $(PLACE_FABRIC)))_mapped.json \
+		output/$(DESIGN).place.json -o output/$(DESIGN).repair.json
 	python3 -m sasic def $(PLACE_FABRIC) $(SYNTH_DIR)/$(DESIGN)_$(notdir $(basename $(PLACE_FABRIC)))_mapped.json \
-		output/$(DESIGN).place.json --clock output/$(DESIGN).clock.json -o output/$(DESIGN).def
+		output/$(DESIGN).place.json --clock output/$(DESIGN).clock.json --repair output/$(DESIGN).repair.json --tie \
+		-o output/$(DESIGN).def
 
 test:
 	python3 -m unittest discover -s tests

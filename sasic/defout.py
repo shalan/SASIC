@@ -2,7 +2,7 @@
 
 Both list the die, the rows, every cell of the fabric fixed in its place, and the pins. With a design, the fabric
 cells it uses carry its instance names and the nets are the design's; the cells it does not use keep their fabric
-names and are connected to nothing.
+names and are connected to nothing, unless the clock tree, a fanout repair or tie-off puts them to use.
 """
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from .fabric import Fabric
 from .netlist import Netlist
 from .pins import Pin
 from .place import PlacementError, check_fit
+from .repair import Repair, apply
+from .tie import tie_nets
 
 
 def _head(fabric: Fabric, design: str) -> list[str]:
@@ -59,12 +61,24 @@ def _net(name: str) -> str:
     return _instance(stem) + bit
 
 
+def design_nets(fabric: Fabric, netlist: Netlist, pl: dict[str, str], clock: tuple[ClockSpec, Tree] | None = None,
+                repair: Repair | None = None, tie: bool = False) -> dict[str, list[tuple[str | None, str]]]:
+    """The nets of the placed design as the DEF has them: the design's own, with the nets a repair cut replaced
+    by their pieces, the clock net cut at the clock tree's buffers, and the open inputs tied, as far as each is
+    asked for. A cell of the design is named by its instance, any other by its fabric cell."""
+    nets = apply(netlist.nets, repair) if repair else netlist.nets
+    if clock:
+        nets = split_net(fabric, netlist, *clock, nets=nets)
+    return tie_nets(fabric, netlist, pl, nets) if tie else nets
+
+
 def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str],
-               clock: tuple[ClockSpec, Tree] | None = None) -> str:
+               clock: tuple[ClockSpec, Tree] | None = None, repair: Repair | None = None, tie: bool = False) -> str:
     """The fabric with the design on it: used cells under the design's instance names, and the design's nets.
 
     With a clock tree, the clock net is cut at every buffer: the pin drives the first buffers and each buffer
-    has a net of its own (see clock.split_net)."""
+    has a net of its own (see clock.split_net). With a repair, each net it cut is replaced by its pieces (see
+    repair.py). With tie, every input left open is held by a tie cell of its tile (see tie.py)."""
     check_fit(fabric, pins, netlist)
     name_of = {slot: _instance(inst) for inst, slot in pl.items()}
     clash = sorted(set(name_of.values()) & (set(fabric.cells) - set(name_of)))
@@ -78,7 +92,10 @@ def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, 
         raise PlacementError(f"{netlist.name} has a net named {clash[0]} that is not on its port {clash[0]}, "
                              "and the fabric has a pin of that name")
     out = _head(fabric, netlist.name) + _components(fabric, name_of) + _pins(pins, {p: _net(n) for p, n in net_of.items()})
-    nets = split_net(fabric, netlist, *clock) if clock else netlist.nets
+    nets = design_nets(fabric, netlist, pl, clock, repair, tie)
+    clash = sorted(set(spare) & set(nets))
+    if clash:
+        raise PlacementError(f"{netlist.name}: the net {clash[0]} made for it has the name of a pin of the fabric")
     out.append(f"NETS {len(nets) + len(spare)} ;")
     for net, terms in nets.items():
         joined = " ".join(f"( PIN {pin} )" if inst is None else f"( {_instance(inst)} {pin} )" for inst, pin in terms)

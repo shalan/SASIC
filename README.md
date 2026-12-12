@@ -75,7 +75,7 @@ sasic/
   designs/
     src/              Verilog/SV source files (sasic_top wrapper)
     synth/            Synthesis output (mapped .json and .v netlists)
-  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, placement, clock tree, DEF
+  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, placement, clock tree, repair, tie-off, DEF
   tests/                Unit tests (`python -m unittest discover -s tests`)
   fabric/
     fabric_11x66.yaml     Mixed-gate tile layout definition
@@ -156,9 +156,13 @@ sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
 sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
   -o output/arith.clock.json
 
+# Nets with too many loads, repeated through the fabric's spare buffers
+sasic repair fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+  -o output/arith.repair.json
+
 # The fabric with the design on it, as a DEF: the design's names on the cells it uses, and its nets
 sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
-  --clock output/arith.clock.json -o output/arith.def
+  --clock output/arith.clock.json --repair output/arith.repair.json --tie -o output/arith.def
 ```
 
 A first placement puts each cell near what it connects to; simulated annealing then shortens the wires
@@ -168,6 +172,10 @@ again. A design the fabric has too few cells for is refused, with what is short.
 The clock tree takes the clock from its pin to every flip-flop through the same number of the fabric's clock
 buffers, none driving more than `--fanout` loads (16 by default). With `--clock`, the DEF has the clock net cut
 at those buffers; without it, the clock is one net from the pin to every flip-flop.
+
+`sasic repair` cuts every net with more than `--max-fanout` loads (16 by default, 8 on a flip-flop's output)
+into a tree of the fabric's spare buffers. `--tie` holds every input that nothing drives, most of them on
+cells the design does not use, high or low from a tie cell of its own tile.
 
 ### Wrapping Tiny Tapeout projects
 

@@ -64,6 +64,49 @@ class TileTest(unittest.TestCase):
         self.assertEqual([c[P + n] for n in ("nand2_2", "nor2_2", "nand3_2", "inv_2", "buf_2", "dfbbp_1")],
                          [51, 21, 10, 13, 9, 4])
 
+    def test_pins_tie_levels_and_the_buffer(self):
+        for path in (NAND2, MIXED):
+            t = load_tile(path)
+            ct = t.celltypes
+            self.assertEqual(t.buffer, ct[P + "buf_2"])
+            self.assertEqual((ct[P + "buf_2"].inputs, ct[P + "buf_2"].outputs), ({"A": "hi"}, ("X",)))
+            self.assertEqual((ct[P + "nand2_2"].inputs, ct[P + "nand2_2"].outputs), ({"A": "lo", "B": "lo"}, ("Y",)))
+            self.assertEqual(ct[P + "dfbbp_1"].inputs, {"CLK": "lo", "D": "lo", "SET_B": "hi", "RESET_B": "lo"})
+            self.assertEqual((ct[P + "dfbbp_1"].outputs, ct[P + "dfbbp_1"].max_fanout), (("Q", "Q_N"), 8))
+            self.assertEqual((ct[P + "conb_1"].inputs, ct[P + "conb_1"].outputs), ({}, ("HI", "LO")))
+            self.assertEqual((ct[P + "conb_1"].constant("hi"), ct[P + "conb_1"].constant("lo")), ("HI", "LO"))
+            self.assertEqual((ct[P + "inv_2"].constant("hi"), ct[P + "inv_2"].max_fanout, ct[P + "inv_2"].buffer), (None, None, False))
+            self.assertEqual(ct[P + "clkbuf_4"].inputs, {"A": "hi"})
+            self.assertEqual(ct[P + "tapvpwrvgnd_1"].pins, {})
+            # every cell with a signal pin says so: logic, clock and the scan gate
+            self.assertEqual({n for n, c in ct.items() if not c.pins}, {P + n for n in ("tapvpwrvgnd_1", "decap_3", "decap_4")})
+        self.assertEqual(load_tile(MIXED).celltypes[P + "nor2_2"].inputs, {"A": "hi", "B": "hi"})
+        self.assertEqual(load_tile(MIXED).celltypes[P + "nand3_2"].inputs, {"A": "lo", "B": "lo", "C": "lo"})
+        self.assertIsNone(load_tile(write(SMALL)).buffer)
+
+    def test_pin_and_repair_keys_are_checked(self):
+        g2 = "g2:  { width_sites: 2 }"
+        for entry, message in (
+                ("pins: { A: in }", r"cell_definitions.g2.pins must map each pin to input, output, hi or lo, not"),
+                ("pins: [A, Y]", r"cell_definitions.g2.pins must map each pin to input, output, hi or lo, not"),
+                ("pins: { A: input, Y: output }, tie_off: { A: high }", r"cell_definitions.g2.tie_off must map inputs to hi or lo, not"),
+                ("pins: { A: input, Y: output }, tie_off: { Y: hi }", r"cell_definitions.g2.tie_off names Y, which is not an input in pins$"),
+                ("pins: { A: input, Y: output }, tie_off: { B: hi }", r"cell_definitions.g2.tie_off names B, which is not an input in pins$"),
+                ("pins: { A: input, Y: output }, buffer: 1", r"cell_definitions.g2.buffer must be true or false, not 1$"),
+                ("pins: { A: input, B: input, Y: output }, buffer: true", r"cell_definitions.g2.buffer needs a logic cell with one input and one output in pins$"),
+                ("buffer: true", r"cell_definitions.g2.buffer needs a logic cell with one input and one output in pins$"),
+                ("role: infra, pins: { A: input, Y: output }, buffer: true", r"cell_definitions.g2.buffer needs a logic cell"),
+                ("max_fanout: 1", r"cell_definitions.g2.max_fanout must be a whole number of at least 2, not 1$"),
+                ("max_fanout: many", r"cell_definitions.g2.max_fanout must be a whole number of at least 2, not 'many'$")):
+            with self.assertRaisesRegex(TileError, "small.yaml: " + message, msg=entry):
+                load_tile(write(SMALL.replace(g2, g2[:-1] + ", " + entry + " }")))
+        both = SMALL.replace(g2, g2[:-1] + ", pins: { A: input, Y: output }, buffer: true }").replace(
+            "g3:  { width_sites: 3 }", "g3:  { width_sites: 3, pins: { A: input, Y: output }, buffer: true }")
+        with self.assertRaisesRegex(TileError, r"small.yaml: cell_definitions marks 2 cell types as buffer \(g2, g3\), one at most can be$"):
+            load_tile(write(both))
+        t = load_tile(write(SMALL.replace(g2, g2[:-1] + ", pins: { A: input, Y: output }, tie_off: { A: hi }, buffer: true, max_fanout: 4 }")))
+        self.assertEqual((t.buffer.name, t.buffer.inputs, t.buffer.max_fanout), ("g2", {"A": "hi"}, 4))
+
     def test_every_row_has_a_tap_at_sites_0_and_33(self):
         for path in (NAND2, MIXED):
             t = load_tile(path)

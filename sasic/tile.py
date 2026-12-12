@@ -4,12 +4,19 @@ The description (see ``fabric/*.yaml``) has four parts::
 
     fabric_info:      technology, site size in microns, database units per micron, site name
     fabric_layout:    how many tiles the fabric has by default (tiles_x, tiles_y)
-    cell_definitions: each cell type's width in sites and its role (logic, clock or infra); a clock cell also
-                      names its pins, as ``pins: { A: input, X: output }``
+    cell_definitions: each cell type's width in sites, its role (logic, clock or infra) and its pins
     tile_definition:  the tile's size in sites and rows, and its cells
 
 A cell entry may carry ``repeat`` and ``spacing``: it then stands for ``repeat`` cells ``spacing`` sites apart,
 named ``<template_name>_0``, ``<template_name>_1`` and so on.
+
+A cell type's signal pins are given as ``pins: { A: input, B: input, Y: output }``. A pin that is always high or
+always low is ``hi`` or ``lo`` (``pins: { HI: hi, LO: lo }``), which makes the type a tie cell. Three more keys
+say how the type is used when a placed design is made fit to build:
+
+    tie_off: { A: hi }   the level an input is held at when nothing drives it (``lo`` unless given)
+    buffer: true         spare cells of this type repeat nets with too many loads (one type of a tile at most)
+    max_fanout: 8        a cell of this type drives no more loads than this before its net is repeated
 """
 from __future__ import annotations
 
@@ -21,6 +28,8 @@ import yaml
 # what a cell type is for: logic is what a design is mapped onto, clock is kept for the clock tree,
 # infra (taps, decaps, the scan gate) is never given to a design
 ROLES = ("logic", "clock", "infra")
+PIN_KINDS = ("input", "output", "hi", "lo")
+LEVELS = ("hi", "lo")
 DEFAULT_SITE = "unithd"
 
 
@@ -33,7 +42,24 @@ class CellType:
     name: str
     width: int  # sites
     role: str
-    pins: dict[str, str] = field(default_factory=dict)  # pin -> input or output, where the description says
+    pins: dict[str, str] = field(default_factory=dict)  # pin -> input, output, hi or lo
+    tie_off: dict[str, str] = field(default_factory=dict)  # input -> hi or lo, for the inputs not held lo
+    buffer: bool = False  # spare cells of this type repeat nets with too many loads
+    max_fanout: int | None = None  # loads a cell of this type drives at most, when fewer than the general limit
+
+    @property
+    def inputs(self) -> dict[str, str]:
+        """Each input and the level it is held at when nothing drives it."""
+        return {p: self.tie_off.get(p, "lo") for p, kind in self.pins.items() if kind == "input"}
+
+    @property
+    def outputs(self) -> tuple[str, ...]:
+        """The pins the cell drives, constant ones included."""
+        return tuple(p for p, kind in self.pins.items() if kind != "input")
+
+    def constant(self, level: str) -> str | None:
+        """The pin that is always at this level (hi or lo), if the type has one."""
+        return next((p for p, kind in self.pins.items() if kind == level), None)
 
 
 @dataclass(frozen=True)
@@ -60,6 +86,11 @@ class Tile:
     rows: int | None
     celltypes: dict[str, CellType]
     slots: tuple[Slot, ...]
+
+    @property
+    def buffer(self) -> CellType | None:
+        """The cell type whose spare cells repeat nets, if the description marks one."""
+        return next((ct for ct in self.celltypes.values() if ct.buffer), None)
 
     def count(self) -> dict[str, int]:
         """Cells of each type in one tile."""
@@ -148,9 +179,29 @@ def load_tile(path: str) -> Tile:
         if role not in ROLES:
             raise TileError(f"{path}: {where}role must be one of {', '.join(ROLES)}, not {role!r}")
         pins = d.get("pins", {})
-        if not isinstance(pins, dict) or any(v not in ("input", "output") for v in pins.values()):
-            raise TileError(f"{path}: {where}pins must map each pin to input or output, not {pins!r}")
-        celltypes[name] = CellType(name, width, role, {str(k): v for k, v in pins.items()})
+        if not isinstance(pins, dict) or any(v not in PIN_KINDS for v in pins.values()):
+            raise TileError(f"{path}: {where}pins must map each pin to input, output, hi or lo, not {pins!r}")
+        pins = {str(k): v for k, v in pins.items()}
+        tie_off = d.get("tie_off", {})
+        if not isinstance(tie_off, dict) or any(v not in LEVELS for v in tie_off.values()):
+            raise TileError(f"{path}: {where}tie_off must map inputs to hi or lo, not {tie_off!r}")
+        tie_off = {str(k): v for k, v in tie_off.items()}
+        stray = sorted(p for p in tie_off if pins.get(p) != "input")
+        if stray:
+            raise TileError(f"{path}: {where}tie_off names {stray[0]}, which is not an input in pins")
+        buffer = d.get("buffer", False)
+        if not isinstance(buffer, bool):
+            raise TileError(f"{path}: {where}buffer must be true or false, not {buffer!r}")
+        if buffer and (role != "logic" or sorted(pins.values()) != ["input", "output"]):
+            raise TileError(f"{path}: {where}buffer needs a logic cell with one input and one output in pins")
+        max_fanout = d.get("max_fanout")
+        if max_fanout is not None and (isinstance(max_fanout, bool) or not isinstance(max_fanout, int) or max_fanout < 2):
+            raise TileError(f"{path}: {where}max_fanout must be a whole number of at least 2, not {max_fanout!r}")
+        celltypes[name] = CellType(name, width, role, pins, tie_off, buffer, max_fanout)
+    buffers = sorted(name for name, ct in celltypes.items() if ct.buffer)
+    if len(buffers) > 1:
+        raise TileError(f"{path}: cell_definitions marks {len(buffers)} cell types as buffer "
+                        f"({', '.join(buffers)}), one at most can be")
 
     tdef = _need(doc, "tile_definition", "", path, dict)
     dims = _need(tdef, "dimensions_sites", "tile_definition.", path, dict)

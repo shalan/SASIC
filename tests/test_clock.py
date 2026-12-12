@@ -162,7 +162,7 @@ class ClockTest(unittest.TestCase):
         with_pins = load_tile(write(SMALL.replace("role: clock }", "role: clock, pins: { I: input, Z: output } }")))
         self.assertEqual(buffer_pins(build_fabric(with_pins)), {"ck": ("I", "Z")})
         bad = write(SMALL.replace("role: clock }", "role: clock, pins: { I: in } }"))
-        with self.assertRaisesRegex(TileError, r"cell_definitions.ck.pins must map each pin to input or output"):
+        with self.assertRaisesRegex(TileError, r"cell_definitions.ck.pins must map each pin to input, output, hi or lo"):
             load_tile(bad)
 
     def test_tree_file(self):
