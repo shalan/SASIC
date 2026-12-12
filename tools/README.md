@@ -71,6 +71,9 @@ Auto-discovers all `.v` and `.sv` designs in `designs/src/` and synthesizes each
 
 # Mixed-gate fabric
 ./tools/synthesize_all.sh fabric_11x66
+
+# NAND2 tile with the smaller flip-flop
+./tools/synthesize_all.sh nand2b_11x66
 ```
 
 A `.sv` file is synthesized as SystemVerilog. Flags another design needs go in the `design_flags` function at
@@ -133,7 +136,7 @@ power:
 
 The rings are drawn when the margin has room for them, which `--rings` sees to; on a fabric with the default
 margin the straps end at the edge of the cells instead, and the summary line says so. The vias are the ones
-OpenROAD's grid generator cuts for the same crossings. The two tiles in `fabric/` have the same grid: straps
+OpenROAD's grid generator cuts for the same crossings. The tiles in `fabric/` have the same grid: straps
 half a tile apart in both directions (15.18 µm and 14.96 µm).
 
 What each cell type is, the tile file says in `cell_definitions`:
@@ -264,7 +267,7 @@ open (18,307 of them for `arith` on 10 × 10 tiles). Each is put on a net `tie_h
 - **The design's constants.** A load of a constant net that sits in another tile than its tie cell is taken off
   the net and held, at the same level, by a tie cell of its own tile. The design's tie cell keeps the loads in
   its own tile and its ports.
-- **Too few.** A tile whose tie cells cannot hold its open inputs is an error. Both tiles in `fabric/` have
+- **Too few.** A tile whose tie cells cannot hold its open inputs is an error. The tiles in `fabric/` have
   eleven tie cells, one a row, which is enough for a tile with nothing placed on it.
 
 **A picture.** `sasic draw` writes the placement as an SVG, which any browser opens and which needs no
@@ -324,6 +327,7 @@ Renders a single tile from the fabric YAML as a color-coded PNG.
 
 ```bash
 python3 tools/draw-tile.py fabric/fabric_11x66.yaml -o docs/tile_11x66.png
+python3 tools/draw-tile.py fabric/nand2b_11x66.yaml -o docs/tile_nand2b_11x66.png
 ```
 
 ### draw-fp.py — Interactive Floorplan Viewer
@@ -360,17 +364,17 @@ number and how much of those tiles' logic area the design then uses. Stand-ins c
 them. Several tiles are compared by the geometric mean over the designs all of them have a netlist for.
 
 ```bash
-./tools/synthesize_all.sh nand2_11x66 && ./tools/synthesize_all.sh fabric_11x66
-python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/fabric_11x66.yaml --live
+./tools/synthesize_all.sh nand2_11x66 && ./tools/synthesize_all.sh nand2b_11x66
+python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml --live
 ```
 
 ```
-design                                     nand2_11x66                      fabric_11x66
+design                                     nand2_11x66                      nand2b_11x66
                         tiles       runs out of   used    tiles       runs out of   used
-6502                     35.8     inv_2+nand2_2    78%     35.8           dfbbp_1    70%
-frv32_soc               726.5           dfbbp_1    84%   1453.0           dfbbp_1    40%
+6502                     35.8     inv_2+nand2_2    78%     32.5     nand2_2+inv_2    81%
+frv32_soc               726.5           dfbbp_1    84%    645.8           dfrtp_1    84%
 ...
-tiles needed relative to nand2_11x66, geometric mean over 15 designs, cells that drive nothing left out: nand2_11x66 1.00, fabric_11x66 1.25
+tiles needed relative to nand2_11x66, geometric mean over 15 designs, cells that drive nothing left out: nand2_11x66 1.00, nand2b_11x66 0.90
 ```
 
 | Option | |
@@ -381,4 +385,4 @@ tiles needed relative to nand2_11x66, geometric mean over 15 designs, cells that
 
 `inv_2+nand2_2` means the two together: every inverter and every NAND gate of that many tiles is in use, some
 NAND gates as inverters. The number is a count of cells: it says nothing of routing or timing, and `--search`
-does not check that its mix can be laid out in rows.
+does not check that its mix can be laid out in rows. Flow guide, section 1.5.

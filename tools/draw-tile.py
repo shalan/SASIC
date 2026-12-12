@@ -37,6 +37,7 @@ def draw_tile_layout(yaml_content, output_path=None):
         "sky130_fd_sc_hd__clkinv_2":     {"color": "khaki",      "label": "CLKINV"},
         "sky130_fd_sc_hd__clkbuf_4":     {"color": "plum",       "label": "CLKBUF"},
         "sky130_fd_sc_hd__dfbbp_1":      {"color": "orange",     "label": "DFBBP (Flip-Flop)"},
+        "sky130_fd_sc_hd__dfrtp_1":      {"color": "orange",     "label": "DFRTP (Flip-Flop)"},
         "sky130_fd_sc_hd__tapvpwrvgnd_1":{"color": "dimgray",    "label": "TAP (Well Tap)"},
         "sky130_fd_sc_hd__decap_4":      {"color": "lightcoral", "label": "DECAP (Decoupling)"},
         "sky130_fd_sc_hd__decap_3":      {"color": "lightcoral", "label": "DECAP (Decoupling)"},

@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import tempfile
 import unittest
 
+from sasic.clock import build_clock, clock_spec, layout
 from sasic.defout import design_nets, placed_def
 from sasic.fabric import build_fabric
 from sasic.netlist import Netlist
@@ -12,7 +14,7 @@ from sasic.standin import StandInError, choose, offers, spread, summary, with_st
 from sasic.tie import open_inputs
 from sasic.tile import TileError, load_tile
 
-from test_tile import MIXED, NAND2, P, SMALL, write
+from test_tile import MIXED, NAND2, NAND2B, P, SMALL, write
 
 NAND, NAND3, NOR, INV, BUF, FF, TIE = (P + n for n in ("nand2_2", "nand3_2", "nor2_2", "inv_2", "buf_2", "dfbbp_1", "conb_1"))
 
@@ -269,6 +271,30 @@ class MixedTest(unittest.TestCase):
         self.assertEqual(hi, {inst for inst, typ in chosen.items() if typ != NOR})
         self.assertEqual(out.cells["stand_in_tie"], TIE)
         self.assertEqual([t for t in out.cells.values()].count(TIE), 1)
+
+
+class RebalancedTileTest(unittest.TestCase):
+    def test_a_design_on_the_rebalanced_tile(self):
+        tile = load_tile(NAND2B)
+        f = build_fabric(tile, 1, 1)                  # 25 inverters, 67 nand2, 9 flip-flops with a reset only
+        pins = plan(f.die_w, f.die_h)
+        dff = P + "dfrtp_1"
+        n = chain(40, {f"f{k}": dff for k in range(3)},
+                  {"clk": [(None, "clk")] + [(f"f{k}", "CLK") for k in range(3)],
+                   "rst_n": [(None, "rst_n")] + [(f"f{k}", "RESET_B") for k in range(3)],
+                   **{f"q{k}": [(f"f{k}", "Q")] for k in range(3)}})
+        for k in range(3):
+            n.nets[f"n{k}"].append((f"f{k}", "D"))
+        n = Netlist(n.name, n.path, n.cells, {**n.ports, "clk": "INPUT", "rst_n": "INPUT"}, n.nets)
+        placed, chosen = fit(f, pins, n)
+        self.assertEqual(len(chosen), 29)             # 11 of 25 inverters and 29 of 67 nand gates in use
+        pl = constructive(f, pins, placed)
+        lay = layout(f, pins)
+        spec = clock_spec(pins)
+        tree = build_clock(lay, placed, pl, spec)
+        text = placed_def(f, pins, placed, pl, clock=(spec, tree), tie=True)
+        self.assertEqual(len(re.findall(rf"^- f\d {dff} \+ FIXED", text, re.M)), 3)
+        self.assertEqual(open_inputs(f, pl, design_nets(f, placed, pl, (spec, tree), tie=True)), [])
 
 
 if __name__ == "__main__":

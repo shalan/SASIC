@@ -4,7 +4,7 @@ A structured ASIC fabric and synthesis flow targeting the SkyWater SKY130 HD sta
 
 ## Fabrics
 
-Two fabric tile definitions are included, both using the Sky130 HD standard cell library on a 32x32 tile grid (1,024 tiles).
+Three fabric tile definitions are included, all using the Sky130 HD standard cell library on a 32x32 tile grid (1,024 tiles).
 
 ### `nand2_11x66` — NAND2-Only (default)
 
@@ -23,6 +23,32 @@ NAND2-only fabric with balanced cell distribution. Uses only NAND2+INV for combi
 | `conb_1` | Constant 0/1 | 11 | 11,264 |
 
 Infrastructure (not available for synthesis): `clkbuf_4` (clock buffer), `and2_1` (scan chain), `tapvpwrvgnd_1`, `decap_3/4`.
+
+### `nand2b_11x66` — NAND2, rebalanced
+
+Tile: **66 x 11 sites** (30.4 x 29.9 µm)
+
+The NAND2 tile with a smaller flip-flop: `dfrtp_1` (20 sites, a reset and no set) where `nand2_11x66` has
+`dfbbp_1` (26 sites, set, reset and both outputs), and the freed sites given to one more flip-flop, one more
+NAND gate, six more inverters and two more buffers. Of the
+24,586 flip-flops in the 15 designs, 655 have an asynchronous reset, 88 a set and none both; synthesis makes
+one that is set from one that is reset, between two inverters. A design with a flip-flop that has both does
+not synthesize for this tile.
+
+![nand2b_11x66 tile layout](docs/tile_nand2b_11x66.png)
+
+| Cell | Function | Per Tile | Total |
+|------|----------|--------:|---------:|
+| `nand2_2` | 2-input NAND | 67 | 68,608 |
+| `inv_2` | Inverter | 25 | 25,600 |
+| `buf_2` | Buffer | 7 | 7,168 |
+| `dfrtp_1` | DFF (reset) | 9 | 9,216 |
+| `conb_1` | Constant 0/1 | 11 | 11,264 |
+
+Infrastructure: as nand2_11x66, with `decap_4` only.
+
+By their cells, the designs need 0.90 of the tiles they need of `nand2_11x66` (geometric mean over the 15;
+0.72 for `arith` to 0.98 for `aes_128`): see [which tile](#which-tile) below.
 
 ### `fabric_11x66` — Mixed-Gate
 
@@ -71,6 +97,29 @@ cells of the design; utilization is their area against the logic cells of a 32 x
 area there but more flip-flops than its four a tile give (5,812 and 6,375 against 4,096), and `soc` more NOR2
 gates as well.
 
+### Which tile
+
+A design needs as many tiles as the cell type it runs out of first, and `tools/tile_mix.py` gives that number
+for every synthesized design, counting the cells a tile lets stand in for others:
+
+```bash
+./tools/synthesize_all.sh nand2_11x66 && ./tools/synthesize_all.sh nand2b_11x66 && ./tools/synthesize_all.sh fabric_11x66
+python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml fabric/fabric_11x66.yaml --live
+```
+
+| Tiles needed, against `nand2_11x66` | `nand2_11x66` | `nand2b_11x66` | `fabric_11x66` |
+|-------------------------------------|--------------:|---------------:|---------------:|
+| geometric mean over the 15 designs  | 1.00 | 0.90 | 1.25 |
+| 6502 | 35.8 | 32.5 | 35.8 |
+| z80 | 142.9 | 133.7 | 160.3 |
+| frv32_soc | 726.5 | 645.8 | 1,453.0 |
+
+The mixed-gate tile needs less cell area and more tiles: its four flip-flops a tile run out first in 8 of the
+15 designs. These are counts of cells, a lower bound: the Z80 has cells for 12 × 12 tiles of `nand2b_11x66`,
+and its global route fails on 15 × 15 and completes on 16 × 16, where it also completes on `nand2_11x66`. The
+6502 routes on 6 × 6 tiles of `nand2b_11x66` with no violations. The flow guide, section 1.5, has the method
+and what it leaves out.
+
 ## Directory Structure
 
 ```
@@ -86,6 +135,8 @@ sasic/
     fabric_11x66.lib      Liberty timing library (7 cells)
     nand2_11x66.yaml      NAND2-only tile layout definition
     nand2_11x66.lib       Liberty timing library (5 cells)
+    nand2b_11x66.yaml     NAND2 tile with the smaller flip-flop
+    nand2b_11x66.lib      Liberty timing library (5 cells)
   tech/
     sky130_fd_sc_hd__tt_025C_1v80.lib   Full SKY130 HD Liberty (TT corner)
     sky130_fd_sc_hd.lef                  LEF physical data
@@ -131,6 +182,7 @@ python3 tools/synth.py \
 
 # Mixed-gate fabric
 ./tools/synthesize_all.sh fabric_11x66
+./tools/synthesize_all.sh nand2b_11x66
 ```
 
 ### Build a fabric

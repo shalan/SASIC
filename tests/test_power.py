@@ -13,7 +13,7 @@ from sasic.tile import TileError, load_tile
 
 from test_cli import sasic
 from test_netlist import P, module, random_design, save
-from test_tile import MIXED, NAND2, SMALL, write
+from test_tile import MIXED, NAND2, NAND2B, SMALL, write
 
 with open(NAND2) as _f:
     NAND2_TEXT = _f.read()
@@ -279,9 +279,10 @@ class GridTest(unittest.TestCase):
         self.assertEqual(len(problems), 2)
         self.assertRegex(problems[0], r"^VPWR and VGND are under 0.3 um apart on met4 in \d+ places of a 2 by 2 fabric "
                                       r"with rings, first at \([\d.]+, [\d.]+\) um$")
-        # the two shipped tiles are fine
+        # the shipped tiles are fine
         self.assertEqual(grid_problems(self.tile), [])
         self.assertEqual(grid_problems(load_tile(MIXED)), [])
+        self.assertEqual(grid_problems(load_tile(NAND2B)), [])
 
 
 class DefTest(unittest.TestCase):
