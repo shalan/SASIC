@@ -33,6 +33,19 @@ cell_definitions:
   sky130_fd_sc_hd__decap_4:       { width_sites: 4, role: infra }
   sky130_fd_sc_hd__inv_2:         { width_sites: 3, pins: { A: input, Y: output } }
   sky130_fd_sc_hd__buf_2:         { width_sites: 4, buffer: true, pins: { A: input, X: output }, tie_off: { A: hi } }
+
+# The power grid, with straps at the same places in every tile. Distances in microns; a strap is placed by
+# its centre, from the tile's lower left corner. The straps of a direction are half a tile apart, the vertical
+# ones starting over the tap column at the tile's left edge. The rings are drawn when the fabric's margin has
+# room for them (16 sites and 3 rows; sasic fabric --rings and sasic place --rings make it that).
+power:
+  nets:       { power: VPWR, ground: VGND }
+  pins:       { power: [VPWR, VPB], ground: [VGND, VNB] }
+  rails:      { layer: met1, width: 0.48 }
+  vertical:   { layer: met4, width: 1.6, power: [16.10], ground: [0.92] }
+  horizontal: { layer: met5, width: 1.6, power: [22.44], ground: [7.48] }
+  ring:       { width: 1.6, spacing: 1.7, core_offset: 1.5, die_offset: 0.8 }
+
 tile_definition:
   dimensions_sites: { width: 66, height: 11 }
   cells:

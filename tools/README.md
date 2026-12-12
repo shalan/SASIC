@@ -6,7 +6,7 @@ pins) are built and designs are placed on them by the `sasic` command, see below
 ## Flow Overview
 
 ```
-fabric.yaml ─┬─► sasic fabric ──► fabric.def (rows, cells, pins)
+fabric.yaml ─┬─► sasic fabric ──► fabric.def (rows, cells, pins, power grid)
              └─► draw-tile.py ──► tile.png
 
 design.v ────► synth.py ──► mapped.json ──► sasic place ──► placement.json ─┬────────────────────────────────┬─► sasic def --tie ──► placed.def
@@ -83,9 +83,12 @@ sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def
 |------|-------------|
 | `--cols`, `--rows` | Fabric size in tiles (default: `tiles_x`, `tiles_y` of the tile file) |
 | `--margin-sites`, `--margin-rows` | Margin between die edge and cells, in sites and rows (default 10 and 2: 4.6 µm and 5.44 µm) |
+| `--rings` | Make the margin at least what the power grid's rings need (16 sites and 3 rows: 7.36 µm and 8.16 µm), so that they are drawn |
+| `--no-power` | Leave the power grid out of the DEF |
 | `--name` | DEF design name (default `<tile>_<cols>x<rows>`) |
 
-`check` reports cells outside the tile, overlapping cells and empty sites. `fabric` writes one DEF:
+`check` reports cells outside the tile, overlapping cells and empty sites, and a power grid that cannot be drawn
+or has its two nets too close. `fabric` writes one DEF:
 
 - **Rows** alternate N and FS over the whole fabric, across tile boundaries too.
 - **Cells** are named `T<col>Y<row>__<template_name>`, with `_0`, `_1`, … appended for a repeated entry, and are `FIXED`.
@@ -94,6 +97,33 @@ sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def
   of the bottom edge and `rst_n` in the middle of the top. Top and bottom pins are on met2 tracks, side pins on
   met3 tracks; `in`, `out` and `oeb` of a group are two tracks apart. A die too small to give every pin its own
   track is refused.
+- **Power grid**, when the tile file has a `power` section: the vias it uses (`VIAS`), a `VPWR` and a `VGND` pin
+  on its top layer, and both nets in `SPECIALNETS`, on every cell's supply pins and with all of the grid's metal.
+
+The grid is the fabric's, the same for every design on it:
+
+```yaml
+power:
+  nets:       { power: VPWR, ground: VGND }
+  pins:       { power: [VPWR, VPB], ground: [VGND, VNB] }
+  rails:      { layer: met1, width: 0.48 }
+  vertical:   { layer: met4, width: 1.6, power: [16.10], ground: [0.92] }
+  horizontal: { layer: met5, width: 1.6, power: [22.44], ground: [7.48] }
+  ring:       { width: 1.6, spacing: 1.7, core_offset: 1.5, die_offset: 0.8 }
+```
+
+| Key | Meaning |
+|-----|---------|
+| `nets`, `pins` | The two supply nets, and the cells' pins that go on each |
+| `rails` | A rail along every row boundary, on the cells' own: ground under a row that faces N, power under one that faces FS |
+| `vertical` | Straps in every tile, by their centre in microns from the tile's left edge. Each is joined to every rail of its net by a stack of vias |
+| `horizontal` | Optional. Straps by their centre from the tile's bottom edge, joined to the vertical ones of their net where they cross |
+| `ring` | Optional. Two rings around the cells, ground inside and power outside, `core_offset` from the cells, `spacing` apart and at least `die_offset` from the die's edge; sides on the vertical straps' layer, top and bottom on the horizontal straps'. Every strap runs on to the ring of its net |
+
+The rings are drawn when the margin has room for them, which `--rings` sees to; on a fabric with the default
+margin the straps end at the edge of the cells instead, and the summary line says so. The vias are the ones
+OpenROAD's grid generator cuts for the same crossings. The two tiles in `fabric/` have the same grid: straps
+half a tile apart in both directions (15.18 µm and 14.96 µm).
 
 What each cell type is, the tile file says in `cell_definitions`:
 
@@ -119,7 +149,7 @@ sasic def   fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
 
 | Flag (`place`) | Description |
 |------|-------------|
-| `--cols`, `--rows`, `--margin-sites`, `--margin-rows` | The fabric, as for `fabric`; recorded in the placement, where `def` reads it |
+| `--cols`, `--rows`, `--margin-sites`, `--margin-rows`, `--rings` | The fabric, as for `fabric`; recorded in the placement, where `def` reads it |
 | `--top` | The design's module (default: the one Yosys marked as top) |
 | `--seed` | Seed of the annealer's random moves (default 1) |
 | `--effort` | Annealing moves per cell of the design (default 1000); 0 keeps the first placement |
@@ -180,9 +210,11 @@ it can:
 | `--clock` | The clock tree `sasic clock` wrote |
 | `--repair` | The repair `sasic repair` wrote |
 | `--tie` | Hold every input nothing drives high or low, from a tie cell of its tile |
+| `--no-power` | Leave the power grid out of the DEF |
 | `--top` | The design's module (default: the one Yosys marked as top) |
 
-`def` writes the fabric's DEF with the design's instance names on the cells it uses and a `NETS` section.
+`def` writes the fabric's DEF, power grid included, with the design's instance names on the cells it uses and a
+`NETS` section. A design with a net named as one of the supply nets is refused.
 Cells the design does not use keep their fabric names and are connected to nothing. With `--clock`, the clock
 net is cut at the tree's buffers: the pin's net keeps its name and ends at the first buffers, and each buffer
 drives a net named after the clock net and the buffer, such as `clk_T8Y5__R5_CB`. With `--repair`, each net

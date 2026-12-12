@@ -2,7 +2,7 @@
 
 Complete guide for designing with the SASIC (Structured ASIC) platform using SkyWater 130nm PDK.
 
-> **Status.** Fabric generation (section 1.3), placement, the clock tree, repair and tie-off (Phase 4), the pin notes in Phase 5 and the command
+> **Status.** Fabric generation and the power grid (sections 1.3 and 1.4), placement, the clock tree, repair and tie-off (Phase 4), the pin notes in Phase 5 and the command
 > reference describe the current `sasic` command. The rest of this guide predates the 66 × 11 tiles in `fabric/`
 > and the repository's present layout: its paths (`structured/...`) and tile sizes are being brought up to date
 > as each part of the flow moves into the `sasic` package.
@@ -240,6 +240,70 @@ file says which is which).
   pitch) on the sides. `in`, `out` and `oeb` of a group are two tracks apart with `out` in the middle.
 - `in_*`, `clk` and `rst_n` are inputs, `out_*` and `oeb_*` outputs; `clk` is marked `USE CLOCK`.
 - A die too small to give every pin a track of its own is refused with a message naming the two pins.
+
+### 1.4 Power Grid
+
+The fabric DEF also carries the power grid, which is the same for every design on the fabric. The tile file
+describes it in its `power` section; a tile file without one gives a DEF without supply nets.
+
+```yaml
+power:
+  nets:       { power: VPWR, ground: VGND }
+  pins:       { power: [VPWR, VPB], ground: [VGND, VNB] }
+  rails:      { layer: met1, width: 0.48 }
+  vertical:   { layer: met4, width: 1.6, power: [16.10], ground: [0.92] }
+  horizontal: { layer: met5, width: 1.6, power: [22.44], ground: [7.48] }
+  ring:       { width: 1.6, spacing: 1.7, core_offset: 1.5, die_offset: 0.8 }
+```
+
+Distances are in microns, and a strap is placed by its centre, measured from the tile's lower left corner.
+
+**Rails.** One along every row boundary, as wide as the fabric, on the supply rails the cells themselves have
+there: ground under a row that faces N and power under one that faces FS, so the two alternate.
+
+**Straps.** At the same places in every tile. A vertical strap is joined to every rail of its net by a stack of
+vias (met1 to met4 in the tiles here), and to every horizontal strap of its net by one via. The tiles in
+`fabric/` have one power and one ground strap a tile in each direction, half a tile apart: 15.18 µm across and
+14.96 µm up. A tile is 11 rows tall, so in every other row of tiles the rails are the other way round and a
+strap's vias land on the other rails; the straps themselves do not move.
+
+**Rings.** Two around the cells, ground inside and power outside, with their left and right sides on the
+vertical straps' layer and their top and bottom on the horizontal straps'. Every strap runs on to the ring of
+its net and is joined to it there. They need room between the cells and the die's edge:
+
+```
+ die edge   power ring    ground ring    cells
+    │ 0.8 µm │ 1.6 µm │ 1.7 µm │ 1.6 µm │ 1.5 µm │
+    └────────── 7.2 µm, so 16 sites and 3 rows ──┘
+```
+
+The default margin (10 sites and 2 rows) is smaller, so the rings are a choice made when the fabric is sized:
+
+```bash
+sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 --rings -o output/f10.def
+```
+
+`--rings` makes the margin at least 16 sites and 3 rows, which for 10 × 10 tiles makes the die 318.32 ×
+315.52 µm in place of 312.80 × 310.08 µm; every pin moves with the die's edge. Without it the grid has no
+rings and each vertical strap ends on the outermost rails of its net, each horizontal one at the edge of the
+cells; the command's summary line says which was drawn. `--no-power` leaves the grid out altogether.
+
+**In the DEF.** A `VIAS` section with the vias the grid uses, a `VPWR` and a `VGND` pin whose shapes are the
+net's metal on the grid's top layer, and a `SPECIALNETS` section with both nets: every cell's supply pins
+(`( * VPWR ) ( * VPB )` and `( * VGND ) ( * VNB )`), then the rails, straps, rings and vias.
+
+**Checked.** `sasic check` draws the grid on a small fabric, with and without rings, and reports a crossing too
+small for a via and any place where the two nets come closer than the layer allows. Against OpenROAD's own
+grid generator, given the same widths and positions: without rings every wire, via and pin shape is the same
+(269 wires and vias on a 2 × 2 fabric); with rings all but two of 301 are, the horizontal ground straps, which
+OpenROAD runs on past the ground ring to the outer edge of the power ring and `sasic` ends on the ground ring.
+OpenROAD finds every shape of both nets connected, and KLayout's SKY130 rule deck (metal and via rules) finds
+nothing on the grid's metal.
+
+**Measured.** With the grid in the DEF, `arith` (with and without rings) and the 6502 (with rings) on 10 × 10
+tiles, each with its clock tree, repair and ties, go through OpenROAD's global and detailed routing with no
+violations. The timing figures of section 4 do not change with the grid: they are taken before routing, from
+the placement.
 
 ---
 
@@ -758,6 +822,7 @@ could not all be routed.
 | `-o` | Yes | The placement to write (JSON) |
 | `--cols`, `--rows` | No | Fabric size in tiles (default: the tile description's) |
 | `--margin-sites`, `--margin-rows` | No | Margin around the cells (default 10 sites, 2 rows) |
+| `--rings` | No | Make the margin at least what the power rings need (16 sites, 3 rows; section 1.4) |
 | `--top` | No | The design's module (default: the one Yosys marked as top) |
 | `--seed` | No | Seed of the random moves (default 1) |
 | `--effort` | No | Annealing moves per cell of the design (default 1000); 0 keeps the first placement |
@@ -793,9 +858,10 @@ The placement file:
 
 ### 4.6 Understanding DEF Output
 
-The DEF is the fabric's own (see 1.3) with two changes: a fabric cell the design uses carries the design's
-instance name, and there is a `NETS` section with the design's nets. Cells the design does not use keep their
-fabric names and are connected to nothing; holding their inputs at a level is a later step of the flow.
+The DEF is the fabric's own (see 1.3), power grid included (see 1.4), with two changes: a fabric cell the
+design uses carries the design's instance name, and there is a `NETS` section with the design's nets. Cells the
+design does not use keep their fabric names and are connected to nothing, unless `--tie` holds their inputs
+(section 4.10).
 
 ```def
 DESIGN sasic_top ;
@@ -808,9 +874,12 @@ COMPONENTS 14500 ;
 - $abc$2554$auto$blifparse.cc:397:parse_blif$2959 sky130_fd_sc_hd__nand2_2 + FIXED ( 74520 21760 ) N ;
 ...
 END COMPONENTS
-PINS 122 ;
+PINS 124 ;
 ...
 END PINS
+SPECIALNETS 2 ;
+...
+END SPECIALNETS
 NETS 606 ;
 - clk ( PIN clk ) ( $flatten\A.\counter_inst.$auto$ff.cc:337:slice$497 CLK ) ... ;
 ...
@@ -1431,16 +1500,16 @@ design on the fabric and write the placed fabric as a DEF
 sasic check  TILE.yaml
 sasic fabric TILE.yaml -o FABRIC.def \
     [--cols N] [--rows M] \
-    [--margin-sites 10] [--margin-rows 2] \
-    [--name NAME]
+    [--margin-sites 10] [--margin-rows 2] [--rings] \
+    [--no-power] [--name NAME]
 sasic place  TILE.yaml NETLIST.json -o PLACEMENT.json \
-    [--cols N] [--rows M] [--margin-sites 10] [--margin-rows 2] \
+    [--cols N] [--rows M] [--margin-sites 10] [--margin-rows 2] [--rings] \
     [--top MODULE] [--seed 1] [--effort 1000 | --seconds S]
 sasic clock  TILE.yaml NETLIST.json PLACEMENT.json -o CLOCK.json \
     [--fanout 16] [--max-skew UM] [--max-latency UM] [--buffer-delay UM] [--top MODULE]
 sasic repair TILE.yaml NETLIST.json PLACEMENT.json -o REPAIR.json [--max-fanout 16] [--top MODULE]
 sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def \
-    [--clock CLOCK.json] [--repair REPAIR.json] [--tie] [--top MODULE]
+    [--clock CLOCK.json] [--repair REPAIR.json] [--tie] [--no-power] [--top MODULE]
 ```
 
 ---

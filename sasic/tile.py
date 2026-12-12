@@ -1,11 +1,12 @@
 """A fabric tile: the fixed arrangement of cells that is repeated to make a fabric, read from its YAML description.
 
-The description (see ``fabric/*.yaml``) has four parts::
+The description (see ``fabric/*.yaml``) has these parts::
 
     fabric_info:      technology, site size in microns, database units per micron, site name
     fabric_layout:    how many tiles the fabric has by default (tiles_x, tiles_y)
     cell_definitions: each cell type's width in sites, its role (logic, clock or infra) and its pins
     tile_definition:  the tile's size in sites and rows, and its cells
+    power:            the power grid, when the fabric has one (see below)
 
 A cell entry may carry ``repeat`` and ``spacing``: it then stands for ``repeat`` cells ``spacing`` sites apart,
 named ``<template_name>_0``, ``<template_name>_1`` and so on.
@@ -17,6 +18,18 @@ say how the type is used when a placed design is made fit to build:
     tie_off: { A: hi }   the level an input is held at when nothing drives it (``lo`` unless given)
     buffer: true         spare cells of this type repeat nets with too many loads (one type of a tile at most)
     max_fanout: 8        a cell of this type drives no more loads than this before its net is repeated
+
+The power grid has a rail along every row boundary, straps at the same places in every tile, and two rings around
+the cells of the whole fabric. Distances are in microns, and a strap is placed by its
+centre, measured from the tile's lower left corner::
+
+    power:
+      nets:       { power: VPWR, ground: VGND }
+      pins:       { power: [VPWR, VPB], ground: [VGND, VNB] }      the cells' supply pins on each net
+      rails:      { layer: met1, width: 0.48 }
+      vertical:   { layer: met4, width: 1.6, power: [16.10], ground: [0.92] }
+      horizontal: { layer: met5, width: 1.6, power: [22.44], ground: [7.48] }     optional
+      ring:       { width: 1.6, spacing: 1.7, core_offset: 1.5, die_offset: 0.8 }  optional, needs both straps
 """
 from __future__ import annotations
 
@@ -24,6 +37,8 @@ import os
 from dataclasses import dataclass, field
 
 import yaml
+
+from .tech import METALS
 
 # what a cell type is for: logic is what a design is mapped onto, clock is kept for the clock tree,
 # infra (taps, decaps, the scan gate) is never given to a design
@@ -63,6 +78,44 @@ class CellType:
 
 
 @dataclass(frozen=True)
+class Straps:
+    """The straps of one direction in a tile: their layer, their width, and where their centres are, measured
+    from the tile's left edge (vertical straps) or bottom edge (horizontal ones). Database units."""
+    layer: str
+    width: int
+    power: tuple[int, ...]
+    ground: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Ring:
+    """The two rings around the cells, ground inside and power outside: their width, the gap between them, the
+    gap from the cells to the inner one, and the least gap from the outer one to the die's edge."""
+    width: int
+    spacing: int
+    core_offset: int
+    die_offset: int
+
+    @property
+    def reach(self) -> int:
+        """How far from the cells the rings need the die to go."""
+        return self.core_offset + 2 * self.width + self.spacing + self.die_offset
+
+
+@dataclass(frozen=True)
+class Power:
+    power_net: str
+    ground_net: str
+    power_pins: tuple[str, ...]  # the cells' pins on the power net
+    ground_pins: tuple[str, ...]
+    rail_layer: str
+    rail_width: int
+    vertical: Straps
+    horizontal: Straps | None
+    ring: Ring | None
+
+
+@dataclass(frozen=True)
 class Slot:
     """One cell of the tile: its name inside the tile, its type and where its lower left corner sits."""
     name: str
@@ -86,6 +139,14 @@ class Tile:
     rows: int | None
     celltypes: dict[str, CellType]
     slots: tuple[Slot, ...]
+    power: Power | None = None  # the power grid, when the description has one
+
+    def ring_margin(self) -> tuple[int, int] | None:
+        """The margin, in sites and rows, that the rings need around the cells; None without rings."""
+        if self.power is None or self.power.ring is None:
+            return None
+        reach = self.power.ring.reach
+        return -(-reach // self.site_w), -(-reach // self.site_h)
 
     @property
     def buffer(self) -> CellType | None:
@@ -146,6 +207,90 @@ def _dbu(microns, dbu: int, what: str, path: str) -> int:
     if abs(v - round(v)) > 1e-6:
         raise TileError(f"{path}: {what} ({microns} um) is not a whole number of database units ({dbu} per micron)")
     return round(v)
+
+
+def _names(node, key: str, where: str, path: str) -> tuple[str, ...]:
+    v = _need(node, key, where, path)
+    if isinstance(v, str):
+        v = [v]
+    if not isinstance(v, list) or not v or not all(isinstance(x, str) and x for x in v):
+        raise TileError(f"{path}: {where}{key} must be a name or a list of names, not {v!r}")
+    return tuple(v)
+
+
+def _layer(node, where: str, path: str) -> str:
+    layer = _need(node, "layer", where, path)
+    if layer not in METALS:
+        raise TileError(f"{path}: {where}layer must be one of {', '.join(METALS)}, not {layer!r}")
+    return layer
+
+
+def _width(node, key: str, where: str, path: str, dbu: int) -> int:
+    """a width in database units; it has to be even, so that the wire has a centre line"""
+    w = _dbu(_need(node, key, where, path), dbu, where + key, path)
+    if w % 2:
+        raise TileError(f"{path}: {where}{key} must be an even number of database units, not {w}")
+    return w
+
+
+def _straps(node, where: str, path: str, dbu: int, span: int, across: str) -> Straps:
+    if not isinstance(node, dict):
+        raise TileError(f"{path}: {where[:-1]} must be a mapping")
+    layer, width = _layer(node, where, path), _width(node, "width", where, path, dbu)
+    at = {}
+    for net in ("power", "ground"):
+        v = node.get(net, [])
+        if not isinstance(v, list):
+            raise TileError(f"{path}: {where}{net} must be a list of positions in microns, not {v!r}")
+        at[net] = tuple(sorted(_dbu(x, dbu, f"{where}{net}", path) for x in v))
+    if not at["power"] or not at["ground"]:
+        raise TileError(f"{path}: {where[:-1]} needs at least one power and one ground strap")
+    every = sorted(at["power"] + at["ground"])
+    if every[0] < 0 or every[-1] >= span:
+        raise TileError(f"{path}: {where[:-1]}: a strap's centre must be inside the tile, from 0 to {span / dbu:g} um")
+    # no strap may touch another, the first of the next tile included
+    for a, b in zip(every, every[1:] + [every[0] + span]):
+        if b - a <= width:
+            raise TileError(f"{path}: {where[:-1]}: the straps at {a / dbu:g} and {(b % span) / dbu:g} um touch "
+                            f"({width / dbu:g} um wide, the tile is {span / dbu:g} um {across})")
+    return Straps(layer, width, at["power"], at["ground"])
+
+
+def _power(doc, path: str, dbu: int, tile_w: int, tile_h: int) -> Power | None:
+    node = doc.get("power")
+    if node is None:
+        return None
+    if not isinstance(node, dict):
+        raise TileError(f"{path}: power must be a mapping")
+    nets = _need(node, "nets", "power.", path, dict)
+    pins = _need(node, "pins", "power.", path, dict)
+    rails = _need(node, "rails", "power.", path, dict)
+    vertical = _straps(_need(node, "vertical", "power.", path), "power.vertical.", path, dbu, tile_w, "wide")
+    horizontal = ring = None
+    if "horizontal" in node:
+        horizontal = _straps(node["horizontal"], "power.horizontal.", path, dbu, tile_h, "tall")
+        if horizontal.layer == vertical.layer:
+            raise TileError(f"{path}: power.horizontal.layer and power.vertical.layer are both {vertical.layer}")
+    rail_layer = _layer(rails, "power.rails.", path)
+    if METALS.index(rail_layer) >= METALS.index(vertical.layer):
+        raise TileError(f"{path}: power.vertical.layer ({vertical.layer}) must be above the rails' ({rail_layer})")
+    rail_width = _width(rails, "width", "power.rails.", path, dbu)
+    if "ring" in node:
+        r = node["ring"]
+        if horizontal is None:
+            raise TileError(f"{path}: power.ring needs power.horizontal: the rings' top and bottom sides are on its layer")
+        if abs(METALS.index(horizontal.layer) - METALS.index(vertical.layer)) != 1:
+            raise TileError(f"{path}: power.ring needs the straps on two neighbouring layers, "
+                            f"not {vertical.layer} and {horizontal.layer}")
+        ring = Ring(_width(r, "width", "power.ring.", path, dbu),
+                    _dbu(_need(r, "spacing", "power.ring.", path), dbu, "power.ring.spacing", path),
+                    _dbu(_need(r, "core_offset", "power.ring.", path), dbu, "power.ring.core_offset", path),
+                    _dbu(_need(r, "die_offset", "power.ring.", path), dbu, "power.ring.die_offset", path))
+    power_net, ground_net = (str(_need(nets, k, "power.nets.", path)) for k in ("power", "ground"))
+    if power_net == ground_net:
+        raise TileError(f"{path}: power.nets gives power and ground the same net, {power_net}")
+    return Power(power_net, ground_net, _names(pins, "power", "power.pins.", path),
+                 _names(pins, "ground", "power.pins.", path), rail_layer, rail_width, vertical, horizontal, ring)
 
 
 def load_tile(path: str) -> Tile:
@@ -243,4 +388,5 @@ def load_tile(path: str) -> Tile:
     return Tile(name=os.path.splitext(os.path.basename(path))[0], path=path,
                 technology=str(info.get("technology", "")), site_name=str(info.get("site_name", DEFAULT_SITE)),
                 dbu=units, site_w=site_w, site_h=site_h, width=width, height=height, cols=cols, rows=rows,
-                celltypes=celltypes, slots=tuple(slots))
+                celltypes=celltypes, slots=tuple(slots),
+                power=_power(doc, path, units, width * site_w, height * site_h))

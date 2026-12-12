@@ -3,6 +3,9 @@
 Both list the die, the rows, every cell of the fabric fixed in its place, and the pins. With a design, the fabric
 cells it uses carry its instance names and the nets are the design's; the cells it does not use keep their fabric
 names and are connected to nothing, unless the clock tree, a fanout repair or tie-off puts them to use.
+
+When the tile describes a power grid (power.py), both also have it: the vias it uses, the two supply pins, and
+the two supply nets with every cell's supply pins on them and the grid's metal.
 """
 from __future__ import annotations
 
@@ -13,17 +16,18 @@ from .fabric import Fabric
 from .netlist import Netlist
 from .pins import Pin
 from .place import PlacementError, check_fit
+from .power import Grid, build_grid, def_pins, def_specialnets, def_vias
 from .repair import Repair, apply
 from .tie import tie_nets
 
 
-def _head(fabric: Fabric, design: str) -> list[str]:
+def _head(fabric: Fabric, design: str, grid: Grid | None) -> list[str]:
     t = fabric.tile
     out = ["VERSION 5.8 ;", 'DIVIDERCHAR "/" ;', 'BUSBITCHARS "[]" ;', f"DESIGN {design} ;",
            f"UNITS DISTANCE MICRONS {t.dbu} ;", f"DIEAREA ( 0 0 ) ( {fabric.die_w} {fabric.die_h} ) ;"]
     for r in fabric.site_rows():
         out.append(f"ROW {r.name} {t.site_name} {r.x} {r.y} {r.orient} DO {r.sites} BY 1 STEP {t.site_w} 0 ;")
-    return out
+    return out + (def_vias(grid) if grid else [])
 
 
 def _components(fabric: Fabric, name_of: dict[str, str]) -> list[str]:
@@ -33,18 +37,29 @@ def _components(fabric: Fabric, name_of: dict[str, str]) -> list[str]:
     return out + ["END COMPONENTS"]
 
 
-def _pins(pins: list[Pin], net_of: dict[str, str]) -> list[str]:
-    out = [f"PINS {len(pins)} ;"]
+def _pins(pins: list[Pin], net_of: dict[str, str], grid: Grid | None) -> list[str]:
+    out = [f"PINS {len(pins) + (len(grid.ports) if grid else 0)} ;"]
     for p in pins:
         x0, y0, x1, y1 = p.rect
         out.append(f"- {p.name} + NET {net_of.get(p.name, p.name)} + DIRECTION {p.direction} + USE {p.use}")
         out.append(f"  + LAYER {p.layer} ( {x0} {y0} ) ( {x1} {y1} ) + FIXED ( {p.x} {p.y} ) N ;")
-    return out + ["END PINS"]
+    return out + (def_pins(grid) if grid else []) + ["END PINS"]
 
 
-def fabric_def(fabric: Fabric, pins: list[Pin]) -> str:
-    """The fabric with no design on it."""
-    return "\n".join(_head(fabric, fabric.name) + _components(fabric, {}) + _pins(pins, {}) + ["END DESIGN"]) + "\n"
+def _supplies(grid: Grid | None, pins: list[Pin], what: str) -> None:
+    """a supply net is a pin of its own name: no signal pin may have it"""
+    if grid:
+        clash = sorted({grid.power.power_net, grid.power.ground_net} & {p.name for p in pins})
+        if clash:
+            raise PlacementError(f"{what} has a pin named {clash[0]}, which is a supply net of the power grid")
+
+
+def fabric_def(fabric: Fabric, pins: list[Pin], power: bool = True) -> str:
+    """The fabric with no design on it, and its power grid unless ``power`` is off or the tile describes none."""
+    grid = build_grid(fabric) if power else None
+    _supplies(grid, pins, fabric.name)
+    out = _head(fabric, fabric.name, grid) + _components(fabric, {}) + _pins(pins, {}, grid)
+    return "\n".join(out + (def_specialnets(grid) if grid else []) + ["END DESIGN"]) + "\n"
 
 
 def _instance(name: str) -> str:
@@ -73,13 +88,17 @@ def design_nets(fabric: Fabric, netlist: Netlist, pl: dict[str, str], clock: tup
 
 
 def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str],
-               clock: tuple[ClockSpec, Tree] | None = None, repair: Repair | None = None, tie: bool = False) -> str:
+               clock: tuple[ClockSpec, Tree] | None = None, repair: Repair | None = None, tie: bool = False,
+               power: bool = True) -> str:
     """The fabric with the design on it: used cells under the design's instance names, and the design's nets.
 
     With a clock tree, the clock net is cut at every buffer: the pin drives the first buffers and each buffer
     has a net of its own (see clock.split_net). With a repair, each net it cut is replaced by its pieces (see
-    repair.py). With tie, every input left open is held by a tie cell of its tile (see tie.py)."""
+    repair.py). With tie, every input left open is held by a tie cell of its tile (see tie.py). The power grid
+    is there unless ``power`` is off or the tile describes none (see power.py)."""
     check_fit(fabric, pins, netlist)
+    grid = build_grid(fabric) if power else None
+    _supplies(grid, pins, fabric.name)
     name_of = {slot: _instance(inst) for inst, slot in pl.items()}
     clash = sorted(set(name_of.values()) & (set(fabric.cells) - set(name_of)))
     if clash:
@@ -91,8 +110,14 @@ def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, 
     if clash:
         raise PlacementError(f"{netlist.name} has a net named {clash[0]} that is not on its port {clash[0]}, "
                              "and the fabric has a pin of that name")
-    out = _head(fabric, netlist.name) + _components(fabric, name_of) + _pins(pins, {p: _net(n) for p, n in net_of.items()})
+    out = (_head(fabric, netlist.name, grid) + _components(fabric, name_of)
+           + _pins(pins, {p: _net(n) for p, n in net_of.items()}, grid))
     nets = design_nets(fabric, netlist, pl, clock, repair, tie)
+    if grid:
+        clash = sorted({grid.power.power_net, grid.power.ground_net} & set(nets))
+        if clash:
+            raise PlacementError(f"{netlist.name} has a net named {clash[0]}, which is a supply net of the power grid")
+        out += def_specialnets(grid)
     clash = sorted(set(spare) & set(nets))
     if clash:
         raise PlacementError(f"{netlist.name}: the net {clash[0]} made for it has the name of a pin of the fabric")

@@ -75,7 +75,7 @@ sasic/
   designs/
     src/              Verilog/SV source files (sasic_top wrapper)
     synth/            Synthesis output (mapped .json and .v netlists)
-  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, placement, clock tree, repair, tie-off, DEF
+  sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, power grid, placement, clock tree, repair, tie-off, DEF
   tests/                Unit tests (`python -m unittest discover -s tests`)
   fabric/
     fabric_11x66.yaml     Mixed-gate tile layout definition
@@ -133,9 +133,10 @@ python3 tools/synth.py \
 # Is the tile description sound? (cells inside the tile, no overlaps, no empty sites)
 sasic check fabric/nand2_11x66.yaml
 
-# The fabric as a DEF: die, rows, every cell fixed in place, and the 122 pins on routing tracks
+# The fabric as a DEF: die, rows, every cell fixed in place, the 122 pins on routing tracks, and the power grid
 sasic fabric fabric/nand2_11x66.yaml -o output/nand2_32x32.def             # 32 x 32 tiles, as the tile file says
 sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def # any other size
+sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 --rings -o output/f10.def  # with power rings around it
 
 # Tile layout image
 python3 tools/draw-tile.py fabric/fabric_11x66.yaml -o docs/tile_11x66.png
@@ -145,10 +146,17 @@ Rows alternate N and FS over the whole fabric. The tiles are 11 rows tall, so ev
 flipped: otherwise the top row of one tile and the bottom row of the next would face the same way, with one
 row's power rail on the other's ground rail.
 
+The power grid is described in the tile file (`power`): a met1 rail along every row boundary, met4 and met5
+straps at the same places in every tile, and a ground and a power ring around the cells. The rings need a wider
+margin than the default one (7.36 µm left and right, 8.16 µm below and above, in place of 4.6 µm and 5.44 µm),
+so they are drawn only when asked for with `--rings`, which makes the die that much larger; without them the
+straps end at the edge of the cells. `--no-power` leaves the whole grid out.
+
 ### Place a design
 
 ```bash
 # Put the synthesized design on a 10 x 10 fabric: which fabric cell each of its cells is on
+# (add --rings for a fabric with power rings: the placement records the margin, and the DEF follows it)
 sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json \
   --cols 10 --rows 10 -o output/arith.place.json
 
@@ -160,7 +168,7 @@ sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
 sasic repair fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
   -o output/arith.repair.json
 
-# The fabric with the design on it, as a DEF: the design's names on the cells it uses, and its nets
+# The fabric with the design on it, as a DEF: the design's names on the cells it uses, its nets, the power grid
 sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
   --clock output/arith.clock.json --repair output/arith.repair.json --tie -o output/arith.def
 ```
