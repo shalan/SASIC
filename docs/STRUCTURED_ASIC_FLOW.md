@@ -2,10 +2,9 @@
 
 Complete guide for designing with the SASIC (Structured ASIC) platform using SkyWater 130nm PDK.
 
-> **Status.** Fabric generation and the power grid (sections 1.3 and 1.4), placement, the clock tree, repair and tie-off (Phase 4), the pin notes in Phase 5 and the command
-> reference describe the current `sasic` command. The rest of this guide predates the 66 × 11 tiles in `fabric/`
-> and the repository's present layout: its paths (`structured/...`) and tile sizes are being brought up to date
-> as each part of the flow moves into the `sasic` package.
+> **Status.** The guide describes the repository as it is: the tiles in `fabric/`, `tools/synth.py`, and the
+> `sasic` command for everything from the fabric to the placed DEF. Figures marked *measured* come from runs
+> with Yosys 0.68, OpenROAD and KLayout on the SKY130 HD library; the sections say which.
 
 ---
 
@@ -35,67 +34,74 @@ A Structured ASIC uses a **pre-defined fabric** of standard cells with fixed pla
 
 ### SASIC Architecture
 
+A fabric is one tile repeated in a grid. Both tiles in `fabric/` are 66 sites wide and 11 rows tall
+(30.36 × 29.92 µm) on the SKY130 HD site (0.46 × 2.72 µm), and a fabric is 32 × 32 of them unless another
+size is asked for.
+
 ```
-┌─────────────────────────────────────────────────────────────┐
-│  Die Area: 1003.6µm × 989.2µm                               │
-│  ┌───────────────────────────────────────────────────────┐  │
-│  │  Core Area: 993.6µm × 979.2µm                         │  │
-│  │  ┌─────────────────────────────────────────────────┐  │  │
-│  │  │  Fabric: 36×90 tiles (3,240 total)              │  │  │
-│  │  │                                                  │  │  │
-│  │  │  Each tile: 27.6µm × 10.88µm                    │  │  │
-│  │  │  - 13× NAND2 gates                              │  │  │
-│  │  │  - 8× OR2 gates                                 │  │  │
-│  │  │  - 4× Inverters                                 │  │  │
-│  │  │  - 3× Buffers                                   │  │  │
-│  │  │  - 2× D Flip-Flops (DFBBP)                      │  │  │
-│  │  │  - 3× Constant cells (CONB)                     │  │  │
-│  │  │  - 8× Well taps (TAP)                           │  │  │
-│  │  │  - 6× Decoupling caps (DECAP)                   │  │  │
-│  │  │                                                  │  │  │
-│  │  │  Total functional cells: ~100,000               │  │  │
-│  │  └─────────────────────────────────────────────────┘  │  │
-│  └───────────────────────────────────────────────────────┘  │
-│  I/O: 122 pins (40 tri-state groups + clk + rst_n)         │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│  Die: 980.72 × 968.32 µm  (32 × 32 tiles, default margin)    │
+│  ┌────────────────────────────────────────────────────────┐  │
+│  │  Cells: 971.52 × 957.44 µm, 1,024 tiles                │  │
+│  │                                                        │  │
+│  │  One nand2_11x66 tile, 145 cells:                      │  │
+│  │    66 × NAND2        19 × inverter     5 × buffer      │  │
+│  │     8 × flip-flop (DFBBP, set and reset)               │  │
+│  │    11 × tie cell (CONB), one a row                     │  │
+│  │     2 × clock buffer, kept for the clock tree          │  │
+│  │    22 × well tap, 11 × decap, 1 × scan gate            │  │
+│  │                                                        │  │
+│  │  111,616 cells for logic, 2,048 clock buffers          │  │
+│  └────────────────────────────────────────────────────────┘  │
+│  122 pins: 40 groups of in / out / oeb, clk and rst_n        │
+│  Power: met1 rails, met4 and met5 straps, optional rings     │
+└──────────────────────────────────────────────────────────────┘
 ```
+
+| | `nand2_11x66` | `fabric_11x66` |
+|---|---|---|
+| Logic gates a tile | 66 NAND2, 19 inverters | 51 NAND2, 21 NOR2, 10 NAND3, 13 inverters |
+| Buffers a tile | 5 | 9 |
+| Flip-flops a tile | 8 | 4 |
+| Tie cells a tile | 11 | 11 |
+| Clock buffers a tile | 2 | 2 |
+| Cells in a 32 × 32 fabric | 148,480 (111,616 for logic) | 158,720 (121,856 for logic) |
+
+A design never adds a cell to the fabric: synthesis maps it to the cell types the tile has, and placement
+decides which cell of the fabric each of its cells is. The clock tree, the buffers that repeat wide nets, the
+buffers that pad hold paths and the tie-offs all use cells the design left free.
 
 ### Design Flow Summary
 
 ```
 ┌──────────────────┐
-│ 1. FABRIC        │  Define tile architecture
-│    DEFINITION    │  → fabric.yaml
+│ 1. FABRIC        │  Describe one tile: its cells, row by row, and the power grid
+│    DEFINITION    │  → fabric/<tile>.yaml, fabric/<tile>.lib
 └────────┬─────────┘
-         │
          ▼
 ┌──────────────────┐
-│ 2. FABRIC        │  Generate rows, cells and pins
+│ 2. FABRIC        │  sasic check, sasic fabric: rows, cells, pins, power grid
 │    GENERATION    │  → fabric.def
 └────────┬─────────┘
-         │
          ▼
 ┌──────────────────┐
-│ 3. DESIGN        │  Create Verilog with fixed interface
-│    PREPARATION   │  → your_design.v
+│ 3. DESIGN        │  Verilog with the fixed 122-port interface
+│    PREPARATION   │  → designs/src/your_design.v
 └────────┬─────────┘
-         │
          ▼
 ┌──────────────────┐
-│ 4. SYNTHESIS &   │  Map logic to fabric cells
+│ 4. SYNTHESIS &   │  tools/synth.py: map the logic to the tile's cell types
 │    TECH MAP      │  → your_design_mapped.json
 └────────┬─────────┘
-         │
          ▼
 ┌──────────────────┐
-│ 5. PLACEMENT     │  Assign cells to fabric positions
-│                  │  → your_design.def
+│ 5. PLACEMENT     │  sasic place, clock, repair, (hold,) def --tie
+│                  │  → your_design.def: the fabric with the design on it
 └────────┬─────────┘
-         │
          ▼
 ┌──────────────────┐
-│ 6. VERIFICATION  │  Check and visualize
-│    & EXPORT      │  → Final DEF/GDS
+│ 6. VERIFICATION  │  sasic draw; timing, routing and DRC in OpenROAD and KLayout
+│    & EXPORT      │  → picture, routed DEF, GDS
 └──────────────────┘
 ```
 
@@ -105,91 +111,103 @@ A Structured ASIC uses a **pre-defined fabric** of standard cells with fixed pla
 
 ### 1.1 Understanding the Fabric YAML
 
-The fabric is defined in `structured/fabric/fabric.yaml`. This file specifies:
+A fabric is described by one file, `fabric/nand2_11x66.yaml` or `fabric/fabric_11x66.yaml`, which gives one
+tile. `sasic` reads everything it knows about the fabric from it.
 
-#### Fabric Information
+#### Technology and size
 
 ```yaml
 fabric_info:
   technology: "sky130"
-  site_dimensions_um:
-    width: 0.46    # Standard cell site width
-    height: 2.72   # Standard cell site height
-  units:
-    database_units_per_micron: 1000
-```
-
-#### Fabric Layout
-
-```yaml
+  site_dimensions_um: { width: 0.46, height: 2.72 }
+  units: 1000            # database units a micron
+  site_name: "unithd"
 fabric_layout:
-  tiles_x: 36      # 36 tiles horizontally
-  tiles_y: 90      # 90 tiles vertically
-  # Total: 3,240 tiles
+  tiles_x: 32            # the fabric's size when --cols and --rows are not given
+  tiles_y: 32
 ```
 
-#### Cell Definitions
+#### Cell definitions
 
-Each cell type has a defined width in sites:
+Every cell type the tile uses, with its width in sites and what `sasic` needs to know to use it:
 
 ```yaml
 cell_definitions:
-  sky130_fd_sc_hd__nand2_2:       { width_sites: 5 }
-  sky130_fd_sc_hd__or2_2:         { width_sites: 5 }
-  sky130_fd_sc_hd__and2_2:        { width_sites: 6 }
-  sky130_fd_sc_hd__clkinv_2:      { width_sites: 4 }
-  sky130_fd_sc_hd__clkbuf_4:      { width_sites: 6 }
-  sky130_fd_sc_hd__dfbbp_1:       { width_sites: 26 }  # Flip-flop
-  sky130_fd_sc_hd__tapvpwrvgnd_1: { width_sites: 1 }   # Well tap
-  sky130_fd_sc_hd__decap_4:       { width_sites: 4 }   # Decoupling cap
-  sky130_fd_sc_hd__decap_3:       { width_sites: 3 }
-  sky130_fd_sc_hd__conb_1:        { width_sites: 3 }   # Tie high/low
-  sky130_fd_sc_hd__fill_1:        { width_sites: 1 }   # Filler
+  sky130_fd_sc_hd__nand2_2:  { width_sites: 5, pins: { A: input, B: input, Y: output } }
+  sky130_fd_sc_hd__clkbuf_4: { width_sites: 6, role: clock, pins: { A: input, X: output }, tie_off: { A: hi } }
+  sky130_fd_sc_hd__dfbbp_1:  { width_sites: 26, max_fanout: 8, tie_off: { SET_B: hi },
+                               pins: { CLK: input, D: input, SET_B: input, RESET_B: input, Q: output, Q_N: output } }
+  sky130_fd_sc_hd__conb_1:   { width_sites: 3, pins: { HI: hi, LO: lo } }
+  sky130_fd_sc_hd__buf_2:    { width_sites: 4, buffer: true, pins: { A: input, X: output }, tie_off: { A: hi } }
+  sky130_fd_sc_hd__tapvpwrvgnd_1: { width_sites: 1, role: infra }
 ```
 
-#### Tile Definition
+| Key | Meaning |
+|-----|---------|
+| `width_sites` | The cell's width in sites |
+| `role` | `logic` (the default): a design is mapped onto it. `clock`: kept for the clock tree. `infra`: taps, decaps, the scan gate, never given to a design |
+| `pins` | The signal pins: `input`, `output`, or `hi` / `lo` for the constant outputs of a tie cell |
+| `tie_off` | The level an input is held at when nothing drives it, `lo` unless given (section 4.10) |
+| `buffer` | `true` on the one cell type whose spare cells repeat wide nets and pad hold paths (sections 4.9, 4.11) |
+| `max_fanout` | A lower fanout limit for a weak driver: 8 on the flip-flop |
 
-Each tile is 60 sites wide × 4 rows high:
+#### The power grid
+
+```yaml
+power:
+  nets:       { power: VPWR, ground: VGND }
+  pins:       { power: [VPWR, VPB], ground: [VGND, VNB] }
+  rails:      { layer: met1, width: 0.48 }
+  vertical:   { layer: met4, width: 1.6, power: [16.10], ground: [0.92] }
+  horizontal: { layer: met5, width: 1.6, power: [22.44], ground: [7.48] }
+  ring:       { width: 1.6, spacing: 1.7, core_offset: 1.5, die_offset: 0.8 }
+```
+
+Section 1.4 describes it.
+
+#### The tile
+
+Each tile is 66 sites wide and 11 rows high. Every cell is listed with the site of its left edge and its row:
 
 ```yaml
 tile_definition:
-  dimensions_sites:
-    width: 60
-    height: 4
-
+  dimensions_sites: { width: 66, height: 11 }
   cells:
-    # Row 0 (Y=0, Orientation: N)
-    - { template_name: "R0_TAP_0",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1",
-        origin_sites: { x: 0, y: 0 } }
-    - { template_name: "R0_NAND_0", cell_type: "sky130_fd_sc_hd__nand2_2",
-        origin_sites: { x: 1, y: 0 } }
-    # ... more cells ...
-
-    # Row 1 (Y=1, Orientation: FS/MX)
-    - { template_name: "R1_TAP_0",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1",
-        origin_sites: { x: 0, y: 1 } }
-    # ... more cells ...
-
-    # Row 2 (Y=2, Orientation: N)
-    # Row 3 (Y=3, Orientation: FS/MX)
+    # row 0: tap, decap, clock buffer, four NAND2, inverter | tap, tie cell, flip-flop, inverter
+    - { template_name: "R0_T0",  cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 0 } }
+    - { template_name: "R0_C3",  cell_type: "sky130_fd_sc_hd__decap_3",       origin_sites: { x: 1,  y: 0 } }
+    - { template_name: "R0_CB",  cell_type: "sky130_fd_sc_hd__clkbuf_4",      origin_sites: { x: 4,  y: 0 } }
+    - { template_name: "R0_N2L", cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 10, y: 0 }, repeat: 4, spacing: 5 }
+    # ... the rest of row 0, then rows 1 to 10
 ```
 
-**Key Points:**
-- Rows alternate orientation: N (normal) and FS (flipped)
-- Each tile has ~60-70 cells total
-- ~47 functional cells (NAND, OR, INV, BUF, DFBBP, CONB)
-- ~20 non-functional cells (TAP, DECAP, FILL)
+**Key points:**
+- `repeat` and `spacing` place a run of the same cell: `R0_N2L_0` … `R0_N2L_3`, five sites apart.
+- Every row has a well tap at site 0 and at site 33, and is filled from edge to edge: sites no logic cell
+  takes hold a decap. `sasic check` names any cell that leaves the tile, any two that overlap and any site
+  left empty.
+- A tile of `nand2_11x66` has 145 cells, 109 of them for logic; a tile of `fabric_11x66` has 155, 119 for
+  logic.
+- Rows alternate N and FS over the whole fabric, not inside the tile (section 1.3).
+
+`docs/tile_nand2_11x66.png` and `docs/tile_11x66.png` show the two tiles; `tools/draw-tile.py` draws them
+(it needs matplotlib).
 
 ### 1.2 Modifying the Fabric (Advanced)
 
-If you need to customize the fabric:
+To change a tile, or to make a new one:
 
-1. **Edit `fabric.yaml`** to change cell types or positions
-2. **Regenerate fabric files** (see Phase 1.3)
-3. **Update `fabric.lib`** to match available cells
-4. **Re-characterize timing** if needed
-
-**Warning:** Modifying the fabric requires re-running all generation steps and may affect timing closure.
+1. **Edit the YAML**, keeping every row full, and run `sasic check` on it. The check also builds the power
+   grid on a small fabric and reports straps that would touch.
+2. **Keep the Liberty file in step.** `fabric/<tile>.lib` lists the cell types synthesis may use. A cell type
+   that is in the tile but not in the Liberty file is never used; one in the Liberty file but not in the tile
+   makes a design
+   mapped to it fail the capacity check.
+3. **Give every new cell type its `pins`**, and a `tie_off` where low is not the level it leaks least at.
+4. **Keep enough tie cells.** `sasic def --tie` holds every open input from a tie cell of its own tile, 32
+   inputs an output: a tile with nothing placed on it has to be able to tie itself off. Both tiles have eleven,
+   one a row.
+5. **Synthesize and place the designs again.** A placement names fabric cells, so it is of one tile file.
 
 ### 1.3 Generating Fabric Files
 
@@ -773,6 +791,8 @@ fabric stands for it:
 6. `sasic repair` repeats the nets with too many loads through the fabric's spare buffers (section 4.9).
 7. `sasic def` writes the fabric with the placed design on it as a DEF, with its clock tree, its repaired nets
    and every open input tied (section 4.10).
+8. `sasic draw` draws the result (section 5.2). When a timer then reports endpoints that fail hold, `sasic hold`
+   pads them and `sasic def --hold` writes the DEF again (section 4.11).
 
 ### 4.2 Running Placement
 
@@ -1088,8 +1108,11 @@ written. Both tiles in `fabric/` have enough for a tile with nothing placed on i
 **Measured.** In the same analysis, the inputs OpenROAD reports as unconnected go from 13,378 to 0 for the 6502
 and from 56,499 to 0 for the Z80, and the timing figures do not change.
 
-With clock tree, repair and ties together, `arith` and the 6502 on 10 × 10 tiles go through OpenROAD's global
-and detailed routing with no violations. The Z80 on 20 × 20 has not been routed.
+Holding the design's constants in their own tiles shortens the 6502's wires a little: OpenROAD's global route
+is 203.6 mm long, against 207.6 mm with each constant on one net, and timing is the same.
+
+With clock tree, repair and ties together, the designs go through OpenROAD's global and detailed routing;
+section 5.3 has the figures.
 
 ### 4.11 Hold Padding
 
@@ -1140,7 +1163,8 @@ one no buffer is free for are named in a warning and left.
 the 6502 was timed with 0.75 ns of extra hold uncertainty: 73 endpoints fail, the worst by 0.089 ns. One pass
 puts 73 buffers in front of them; timed again with the same uncertainty no endpoint fails (the worst has
 0.004 ns), and setup slack is 13.243 ns before and after. That margin is thin: a padding sized with
-`--margin 0.05` would have used two buffers on the worst endpoints.
+`--margin 0.05` would have used two buffers on the worst endpoints. The padded design goes through global and
+detailed routing with no violations.
 
 ---
 
@@ -1176,15 +1200,39 @@ the flip-flops they drive.
 The placed DEF is an ordinary one too: OpenROAD and KLayout read it once the technology and cell LEFs are
 loaded.
 
-### 5.3 Export to GDS (Optional)
+### 5.3 Timing, Routing and DRC
 
-If you have OpenROAD or similar tools:
+`sasic` stops at the placed DEF. It has no timer and no router: those are OpenROAD's, and the layout check is
+KLayout's. The DEF is written for them: every cell `FIXED`, the pins on routing tracks, the supply nets as
+`SPECIALNETS` with the grid's shapes, and the signal nets in `NETS`.
 
-```bash
-# Convert DEF to GDS using your preferred tool
-# Example with KLayout:
-klayout -zz -r def_to_gds.rb your_design.def -o your_design.gds
-```
+- **Timing.** Read the technology and cell LEFs, the Liberty file, the DEF and an SDC file, propagate the clock
+  (the DEF has the clock tree when written with `--clock`), estimate the wires from the placement
+  (`estimate_parasitics -placement`) and report. The endpoints that fail hold, if any, go to `sasic hold`
+  (section 4.11).
+- **Routing.** `global_route`, then `detailed_route`, on the same DEF. Nothing is placed or legalized: the
+  cells are where the fabric has them.
+- **DRC and GDS.** The routed DEF with the cell GDS files gives the layout; KLayout's `sky130hd` deck checks
+  it.
+
+*Measured*, with the `sky130hd` platform files of the OpenROAD flow scripts, a 20 ns clock, 2 ns of input and
+output delay, the typical corner, and each DEF written with `--clock`, `--repair` and `--tie` on a fabric with
+power rings:
+
+| Design | Tile | Fabric | Setup slack (ns) | Hold slack (ns) | Violations after detailed routing | KLayout metal DRC |
+|--------|------|--------|-----------------:|----------------:|----------------------------------:|------------------:|
+| arith | `nand2_11x66` | 10 × 10 | 13.83 | 0.57 | 0 | 0 |
+| arith | `fabric_11x66` | 10 × 10 | 13.81 | 0.58 | 0 | 0 |
+| 6502 | `nand2_11x66` | 10 × 10 | 13.24 | 0.66 | 0 | not run |
+| z80 | `nand2_11x66` | 20 × 20 | 6.46 | 0.66 | not finished | not run |
+
+The Z80's global route completes with no congestion (1,194.7 mm of wire, 44 % of the routing resources); its
+detailed routing, one thread in an emulated container, had not finished after more than an hour when this was
+written.
+
+None has a slew or a capacitance violation, and OpenROAD finds no unconnected input in any of them. The
+timing is from placement-based wire estimates, before routing; the KLayout run is the metal and via rules
+(the cells' own layers are the library's).
 
 ---
 
@@ -1329,50 +1377,55 @@ endmodule
 
 #### Step 2: Synthesize
 
+Save the design as `designs/src/simple_cpu.v`, then:
+
 ```bash
 python3 tools/synth.py \
-    --design designs/simple_cpu.v \
-    --top sasic_top \
-    --liberty structured/fabric/fabric.lib \
-    --techmap structured/tech/techmap_2.v \
-    --fabric structured/fabric/fabric.yaml \
-    --output simple_cpu \
-    --flatten \
-    --abc-mode area_basic \
-    --clock-period 10.0 \
-    --verbose
+    -d designs/src/simple_cpu.v \
+    -t sasic_top \
+    -l fabric/nand2_11x66.lib \
+    -m tech/techmap_2.v \
+    --fabric fabric/nand2_11x66.yaml \
+    -o designs/synth/simple_cpu_nand2_11x66 \
+    --flatten -v
 ```
 
-**Expected output:**
-```
-Synthesizing sasic_top...
-Flattening hierarchy...
-Running ABC...
-Mapping to fabric cells...
-
-Fabric capacity:  100000 site-widths
-Design area:      1250 site-widths (1.25% utilization)
-
-Output: simple_cpu.json
-```
+It ends with the design's cells against the fabric's (section 3.7), `Capacity check: OK`, and
+`designs/synth/simple_cpu_nand2_11x66_mapped.json`.
 
 #### Step 3: Place
 
 ```bash
-sasic place fabric/nand2_11x66.yaml simple_cpu_mapped.json --cols 10 --rows 10 -o simple_cpu.place.json
-sasic clock  fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json -o simple_cpu.clock.json
-sasic repair fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json -o simple_cpu.repair.json
-sasic def    fabric/nand2_11x66.yaml simple_cpu_mapped.json simple_cpu.place.json \
-    --clock simple_cpu.clock.json --repair simple_cpu.repair.json --tie -o simple_cpu.def
+make place DESIGN=simple_cpu COLS=10 ROWS=10
+```
+
+which runs:
+
+```bash
+N=designs/synth/simple_cpu_nand2_11x66_mapped.json
+sasic place  fabric/nand2_11x66.yaml $N --cols 10 --rows 10 -o output/simple_cpu.place.json
+sasic clock  fabric/nand2_11x66.yaml $N output/simple_cpu.place.json -o output/simple_cpu.clock.json
+sasic repair fabric/nand2_11x66.yaml $N output/simple_cpu.place.json -o output/simple_cpu.repair.json
+sasic def    fabric/nand2_11x66.yaml $N output/simple_cpu.place.json \
+    --clock output/simple_cpu.clock.json --repair output/simple_cpu.repair.json --tie -o output/simple_cpu.def
+sasic draw   fabric/nand2_11x66.yaml $N output/simple_cpu.place.json \
+    --clock output/simple_cpu.clock.json --repair output/simple_cpu.repair.json -o output/simple_cpu.svg
 ```
 
 **Output** (these lines are `arith`'s; every design has its own numbers):
 ```
-sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 2.3 s -> arith.place.json
-sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.62 mm, latency 330.5 um, skew 41.2 um -> arith.clock.json
-sasic_top on nand2_11x66_10x10: 2 nets over the fanout limit of 16, 0 repeated through 0 of the 433 free buffers, 2 constants left to sasic def --tie -> arith.repair.json
-sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 1 clock buffer, 0 buffers on 0 repeated nets, 18307 open inputs tied, 606 nets -> arith.def
+sasic_top on nand2_11x66_10x10: 553 cells placed, wirelength 15.21 mm (52.71 mm before annealing), 553000 moves, 3.9 s -> output/arith.place.json
+sasic_top on nand2_11x66_10x10: clock clk to 11 cells through 1 buffer in 1 level, wire 0.62 mm, latency 330.5 um, skew 41.2 um -> output/arith.clock.json
+sasic_top on nand2_11x66_10x10: 2 nets over the fanout limit of 16, 0 repeated through 0 of the 433 free buffers, 2 constants left to sasic def --tie -> output/arith.repair.json
+sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 1 clock buffer, 0 buffers on 0 repeated nets, 18307 open inputs tied, 67 loads of constants tied in their own tiles, 606 nets, power grid on met1, met4 and met5 without rings (the margin is under 16 sites and 3 rows) -> output/arith.def
+sasic_top on nand2_11x66_10x10: 553 cells, its clock tree, 0 repair buffers drawn -> output/arith.svg
 ```
+
+#### Step 4: Look and Verify
+
+Open `output/simple_cpu.svg` in a browser. Then time and route `output/simple_cpu.def` in OpenROAD
+(section 5.3); if the timer reports hold failures, pad them with `sasic hold` and write the DEF again with
+`--hold` (section 4.11).
 
 ---
 
@@ -1380,40 +1433,17 @@ sasic_top on nand2_11x66_10x10: 14500 cells, 553 of them the design's, 1 clock b
 
 ### Synthesis Issues
 
-#### Problem: "Module 'sasic_top' not found"
+Section 3.8 has the messages of `synth.py` itself. Two more that come from Yosys:
 
-**Cause:** Top module name mismatch
+#### Problem: "Module `sasic_top' not found"
 
-**Solution:**
-```verilog
-// Make sure your module is named exactly:
-module sasic_top (...);
-```
+**Cause:** the top module has another name.
 
-#### Problem: "Port count mismatch"
-
-**Cause:** Missing or extra ports
-
-**Solution:** Count your ports - must be exactly 122:
-- 1 clk
-- 1 rst_n
-- 40 in_*
-- 40 out_*
-- 40 oeb_*
-
-#### Problem: "Design exceeds fabric capacity"
-
-**Cause:** Design too large
-
-**Solution:**
-1. Use `--abc-mode area_min`
-2. Simplify logic
-3. Reduce state bits
-4. Add `--flatten` to remove hierarchy overhead
+**Solution:** name it exactly `sasic_top`, or wrap the design in a module of that name (section 2.3).
 
 #### Problem: "$lut cells remain after mapping"
 
-**Cause:** Complex logic not mappable
+**Cause:** logic ABC could not map, most often an `x` in a `case`.
 
 **Solution:**
 ```verilog
@@ -1421,37 +1451,66 @@ module sasic_top (...);
 case (sel)
     2'b00: y = a;
     2'b01: y = b;
-    default: y = 1'bx;  // ❌ Don't use x
+    default: y = 1'bx;  // an x
 endcase
 
 // Use:
 case (sel)
     2'b00: y = a;
     2'b01: y = b;
-    default: y = 1'b0;  // ✅ Use definite value
+    default: y = 1'b0;  // a definite value
 endcase
 ```
 
 ### Placement Issues
 
-#### Problem: "No compatible cell found"
+Every message of `sasic` is one line that starts with `sasic:` and names the file it is about.
 
-**Cause:** Netlist cell type not in fabric
+#### Problem: "sasic_top does not fit on nand2_11x66_1x1: it needs 20 sky130_fd_sc_hd__inv_2 (the fabric has 19)"
 
-**Solution:**
-1. Check `fabric.lib` for available cells
-2. Verify techmap rules in `techmap_2.v`
-3. Use `--flatten` during synthesis
-
-#### Problem: "High wirelength warning"
-
-**Cause:** Poor placement quality
+**Cause:** the fabric has too few cells of a type the design uses.
 
 **Solution:**
-1. Reduce design size
-2. Use a different seed or more effort: `--seed 12345`, `--effort 3000`
-3. Check for high-fanout nets
-4. Add pipeline registers
+1. Place on a larger fabric (`--cols`, `--rows`)
+2. Or synthesize for the other tile, which has other proportions of gates and flip-flops
+
+#### Problem: "sasic_top has a port data_in, and the fabric has no such pin"
+
+**Cause:** the design's ports are not among the 122 of section 2.1, or one has the wrong direction (then the
+message names both directions).
+
+**Solution:** give `sasic_top` exactly those ports: `clk`, `rst_n`, and `in_k`, `out_k`, `oeb_k` for k from 0
+to 39.
+
+#### Problem: "pin A of u1 is the constant 0; constants have to come from tie cells (yosys hilomap)"
+
+**Cause:** the netlist was not made by `tools/synth.py`, and has constants wired to pins.
+
+**Solution:** run `hilomap -singleton -hicell sky130_fd_sc_hd__conb_1 HI -locell sky130_fd_sc_hd__conb_1 LO`
+in Yosys before writing the netlist.
+
+#### Problem: "tile 3,4 of ... has N open inputs to hold lo, more than its 11 tie cells can hold at 32 each"
+
+**Cause:** `sasic def --tie` found a tile whose tie cells cannot hold all its open inputs.
+
+**Solution:** the tiles in `fabric/` have enough for a tile with nothing on it, so this is a tile of your own:
+give it more tie cells (section 1.2).
+
+#### Problem: long wires
+
+**Cause:** a placement that stopped early, or a design that needs cells from tiles far apart.
+
+**Solution:**
+1. More effort or another seed: `--effort 3000`, `--seed 7`
+2. Look at the picture (`sasic draw`): cells far from the rest show which type ran short nearby
+3. A larger fabric leaves more of each type within reach
+
+#### Problem: a net "is left as it is: it needs N buffers and M are free"
+
+**Cause:** `sasic repair` ran out of spare buffers.
+
+**Solution:** a larger fabric, or the mixed-gate tile, which has nine buffers a tile where `nand2_11x66` has
+five.
 
 ### Fabric Generation Issues
 
@@ -1478,79 +1537,66 @@ endcase
 ### File Locations
 
 ```
-sasic/
-├── designs/                    # Your Verilog sources
-│   ├── arith.v                # Example: arithmetic design
-│   ├── 6502.v                 # Example: 6502 CPU
-│   ├── z80.v                  # Example: Z80 CPU
-│   └── soc.v                  # Example: SoC design
-│
-├── structured/                 # Structured ASIC files
-│   ├── fabric/                # Fabric definition
-│   │   ├── fabric.yaml        # Tile architecture
-│   │   ├── fabric.lib         # Cell library
-│   │   ├── pins.yaml          # I/O pin placement
-│   │   └── fabric_cells.yaml  # All cell instances
-│   │
-│   ├── tech/                  # Technology files
-│   │   ├── techmap_2.v        # Tech mapping rules
-│   │   ├── sasic.lib          # Full timing library
-│   │   ├── sky130_fd_sc_hd.lef
-│   │   └── sky130_fd_sc_hd.tlef
-│   │
-│   └── designs/               # Synthesized designs
-│       ├── arith_mapped.json
-│       ├── 6502_mapped.json
-│       ├── z80_mapped.json
-│       └── soc_mapped.json
-│
-└── tools/                      # Python tools
-    ├── synth.py               # Synthesis wrapper
-    └── draw-fp.py
+designs/
+  src/                  Verilog and SystemVerilog sources, each with a sasic_top
+  synth/                synthesis output: <design>_<tile>_mapped.json, .v, .blif (not in git)
+fabric/
+  nand2_11x66.yaml      the NAND2-only tile; nand2_11x66.lib lists its cell types for synthesis
+  fabric_11x66.yaml     the mixed-gate tile; fabric_11x66.lib
+tech/
+  sky130_fd_sc_hd.tlef, sky130_fd_sc_hd.lef, sky130_fd_sc_hd__tt_025C_1v80.lib
+  techmap_2.v           technology mapping rules (section 3.5)
+sasic/                  the sasic package and command
+tools/
+  synth.py              synthesis wrapper
+  synthesize_all.sh     batch synthesis
+  resource_report.py    utilization report
+  draw-tile.py          picture of a tile
+tests/                  unit tests: python -m unittest discover -s tests
+docs/                   this guide, design guides, pictures
+output/                 what make fabric and make place write (not in git)
 ```
 
 ### Quick Reference Commands
 
 ```bash
-# Generate the fabric (one-time setup)
+pip install -e .                                   # once: the sasic command
+
+# The fabric
 sasic check  fabric/nand2_11x66.yaml
-sasic fabric fabric/nand2_11x66.yaml -o output/fabric.def
+sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def
 
-# Synthesize design
-python3 tools/synth.py \
-    --design designs/your_design.v \
-    --top sasic_top \
-    --liberty structured/fabric/fabric.lib \
-    --techmap structured/tech/techmap_2.v \
-    --fabric structured/fabric/fabric.yaml \
-    --output your_design \
-    --flatten \
-    --verbose
+# Synthesis: one design, or all of them
+python3 tools/synth.py -d designs/src/your_design.v -t sasic_top -l fabric/nand2_11x66.lib \
+    -m tech/techmap_2.v --fabric fabric/nand2_11x66.yaml -o designs/synth/your_design_nand2_11x66 --flatten -v
+./tools/synthesize_all.sh
 
-# Place design, build its clock tree, repeat its widest nets, then write the placed fabric as a DEF
-sasic place  fabric/nand2_11x66.yaml your_design_mapped.json -o your_design.place.json
-sasic clock  fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json -o your_design.clock.json
-sasic repair fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json -o your_design.repair.json
-sasic def    fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.json \
-    --clock your_design.clock.json --repair your_design.repair.json --tie -o your_design.def
+# Placement, clock tree, repair, the placed DEF and its picture
+make place DESIGN=your_design COLS=10 ROWS=10      # add RINGS=1 for power rings
+
+# Hold padding, when a timer reports failing endpoints in the placed DEF
+N=designs/synth/your_design_nand2_11x66_mapped.json
+sasic hold fabric/nand2_11x66.yaml $N output/your_design.place.json sta.log \
+    --repair output/your_design.repair.json -o output/your_design.hold.json
+sasic def  fabric/nand2_11x66.yaml $N output/your_design.place.json --clock output/your_design.clock.json \
+    --repair output/your_design.repair.json --hold output/your_design.hold.json --tie -o output/your_design.def
 ```
 
 ### Fabric Specifications
 
-| Parameter | Value |
-|-----------|-------|
-| Technology | SkyWater 130nm HD |
-| Die Size | 1003.6µm × 989.2µm |
-| Core Size | 993.6µm × 979.2µm |
-| Tile Grid | 36 × 90 = 3,240 tiles |
-| Tile Size | 27.6µm × 10.88µm |
-| Site Size | 0.46µm × 2.72µm |
-| Total Cells | ~220,000 |
-| Functional Cells | ~100,000 |
-| I/O Pins | 122 (40 tri-state groups + clk + rst_n) |
-| Routing Layers | met2 (vertical), met3 (horizontal) |
-| Maximum Design Size | ~70,000 cells (70% utilization) |
-| Target Frequency | 50-200 MHz |
+| Parameter | `nand2_11x66` | `fabric_11x66` |
+|-----------|---------------|----------------|
+| Technology | SkyWater 130 nm, `sky130_fd_sc_hd` | the same |
+| Site | 0.46 × 2.72 µm | the same |
+| Tile | 66 sites × 11 rows, 30.36 × 29.92 µm | the same |
+| Default fabric | 32 × 32 tiles | the same |
+| Die of the default fabric | 980.72 × 968.32 µm | the same |
+| Die of a 10 × 10 fabric | 312.80 × 310.08 µm (318.32 × 315.52 µm with power rings) | the same |
+| Cells a tile | 145, 109 of them for logic | 155, 119 of them for logic |
+| Cells in the default fabric | 148,480 | 158,720 |
+| Pins | 122: 40 groups of `in`, `out`, `oeb`, plus `clk` and `rst_n` | the same |
+| Pin layers | met2 on the top and bottom edges, met3 on the sides | the same |
+| Power grid | met1 rails, met4 and met5 straps, optional rings on met4 and met5 | the same |
 
 ---
 
@@ -1558,48 +1604,40 @@ sasic def    fabric/nand2_11x66.yaml your_design_mapped.json your_design.place.j
 
 ### synth.py
 
-**Purpose:** Yosys synthesis wrapper with techmap filtering
+**Purpose:** Yosys and ABC synthesis to the fabric's cell types, with a capacity check.
 
-**Usage:**
 ```bash
-python3 synth.py [OPTIONS]
+python3 tools/synth.py -d DESIGN.v [...] -t sasic_top -l FABRIC.lib -m TECHMAP.v --fabric TILE.yaml -o OUT \
+    [--flatten] [--sv] [--abc-mode gate_default|area_basic|area_min] [--clock-period NS | -D PS] [-v]
 ```
 
-**Key Options:**
-- `--design`: Input Verilog file(s)
-- `--top`: Top module name
-- `--liberty`: Liberty library for ABC
-- `--techmap`: Technology mapping file
-- `--fabric`: Fabric YAML for capacity check
-- `--output`: Output basename
-- `--flatten`: Flatten hierarchy
-- `--abc-mode`: ABC optimization mode
-- `--clock-period`: Clock period in ns
+Section 3.3 lists the options.
 
 ### sasic
 
-**Purpose:** Check a tile description, build a fabric DEF (rows, cells, pins) from it, place a synthesized
-design on the fabric and write the placed fabric as a DEF
+**Purpose:** everything between the tile description and the placed DEF.
 
-**Usage:**
 ```bash
 sasic check  TILE.yaml
 sasic fabric TILE.yaml -o FABRIC.def \
-    [--cols N] [--rows M] \
-    [--margin-sites 10] [--margin-rows 2] [--rings] \
-    [--no-power] [--name NAME]
-sasic place  TILE.yaml NETLIST.json -o PLACEMENT.json \
+    [--cols N] [--rows M] [--margin-sites 10] [--margin-rows 2] [--rings] [--no-power] [--name NAME]
+sasic place  TILE.yaml NETLIST -o PLACEMENT.json \
     [--cols N] [--rows M] [--margin-sites 10] [--margin-rows 2] [--rings] \
     [--top MODULE] [--seed 1] [--effort 1000 | --seconds S]
-sasic clock  TILE.yaml NETLIST.json PLACEMENT.json -o CLOCK.json \
+sasic clock  TILE.yaml NETLIST PLACEMENT.json -o CLOCK.json \
     [--fanout 16] [--max-skew UM] [--max-latency UM] [--buffer-delay UM] [--top MODULE]
-sasic repair TILE.yaml NETLIST.json PLACEMENT.json -o REPAIR.json [--max-fanout 16] [--top MODULE]
-sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def \
-    [--clock CLOCK.json] [--repair REPAIR.json] [--tie] [--no-power] [--top MODULE]
+sasic repair TILE.yaml NETLIST PLACEMENT.json -o REPAIR.json [--max-fanout 16] [--top MODULE]
+sasic hold   TILE.yaml NETLIST PLACEMENT.json SLACKS -o HOLD.json \
+    [--repair REPAIR.json] [--add HOLD.json] [--per-buffer 0.1] [--margin 0] [--max-buffers 8] [--top MODULE]
+sasic def    TILE.yaml NETLIST PLACEMENT.json -o PLACED.def \
+    [--clock CLOCK.json] [--repair REPAIR.json] [--hold HOLD.json] [--tie] [--no-power] [--top MODULE]
+sasic draw   TILE.yaml NETLIST PLACEMENT.json -o PICTURE.svg \
+    [--clock CLOCK.json] [--repair REPAIR.json] [--hold HOLD.json] [--top MODULE]
 ```
+
+`NETLIST` is Yosys JSON, or structural Verilog when the file's name ends in `.v`, `.vg` or `.sv`. Every command
+prints one line saying what it did; a problem is one line that starts with `sasic:`, and nothing is written.
 
 ---
 
-**Document Version:** 1.0
-**Last Updated:** 2026-03-21
-**Compatible with:** SASIC v7.2, SkyWater 130nm HD PDK
+**Last updated:** 2026-12-12, for `sasic` 0.1.0
