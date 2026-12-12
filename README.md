@@ -77,21 +77,21 @@ cells of the design; utilization is their area against the logic cells of a 32 x
 
 | Design | Description | `nand2_11x66` cells | Util% | | `fabric_11x66` cells | Util% | |
 |--------|-------------|------:|------:|---|------:|------:|---|
-| arith | Arithmetic test | 553 | 0.4% | OK | 415 | 0.3% | OK |
-| tt_bit_serial_cpu | 8-bit bit-serial CPU | 1,744 | 1.6% | OK | 1,449 | 1.5% | OK |
-| tt_spi_pwm | SPI PWM generator | 2,229 | 2.0% | OK | 1,781 | 1.8% | OK |
-| vga_glyph_demo | VGA glyph renderer | 2,692 | 2.0% | OK | 2,134 | 1.8% | OK |
-| uart_to_spi_bridge | UART-to-SPI bridge | 2,466 | 2.2% | OK | 1,764 | 1.9% | OK |
-| 6502 | 6502 microprocessor | 3,240 | 2.7% | OK | 2,404 | 2.4% | OK |
-| tt_warp | Demoscene VGA + music (SystemVerilog) | 10,123 | 7.7% | OK | 8,458 | 7.2% | OK |
-| z80 | Z80 microprocessor | 12,385 | 8.6% | OK | 8,733 | 7.7% | OK |
-| tt_tiny_nn | Neural network inference | 14,765 | 11.8% | OK | 12,038 | 10.9% | OK |
-| tt_uart_rv32i | RV32I RISC-V + UART | 21,327 | 20.5% | OK | 15,348 | 18.0% | OK |
-| tt_sha256 | SHA-256 processor | 34,511 | 29.3% | OK | 25,297 | 25.8% | OK |
-| tt_kianv_rv32ima | RV32IMA uLinux SoC | 37,601 | 34.5% | OK | 30,180 | 31.4% | OK |
-| frv32_soc | FemtoRV32 SoC | 53,840 | 58.1% | OK | 46,625 | 55.3% | Over |
-| soc | System-on-Chip | 78,646 | 76.8% | OK | 65,885 | 72.7% | Over |
-| aes_128 | AES-128 encryption | 121,829 | 103.7% | Over | 115,402 | 106.9% | Over |
+| arith | Arithmetic test | 546 | 0.4% | OK | 408 | 0.3% | OK |
+| tt_bit_serial_cpu | 8-bit bit-serial CPU | 1,684 | 1.5% | OK | 1,389 | 1.4% | OK |
+| tt_spi_pwm | SPI PWM generator | 1,961 | 1.8% | OK | 1,513 | 1.6% | OK |
+| vga_glyph_demo | VGA glyph renderer | 2,559 | 1.9% | OK | 2,001 | 1.7% | OK |
+| uart_to_spi_bridge | UART-to-SPI bridge | 2,452 | 2.2% | OK | 1,750 | 1.9% | OK |
+| 6502 | 6502 microprocessor | 3,239 | 2.7% | OK | 2,403 | 2.4% | OK |
+| tt_warp | Demoscene VGA + music (SystemVerilog) | 9,475 | 7.3% | OK | 7,810 | 6.8% | OK |
+| z80 | Z80 microprocessor | 12,359 | 8.6% | OK | 8,707 | 7.6% | OK |
+| tt_tiny_nn | Neural network inference | 14,764 | 11.8% | OK | 12,037 | 10.9% | OK |
+| tt_uart_rv32i | RV32I RISC-V + UART | 21,117 | 20.4% | OK | 15,138 | 17.9% | OK |
+| tt_sha256 | SHA-256 processor | 34,355 | 29.2% | OK | 25,141 | 25.7% | OK |
+| tt_kianv_rv32ima | RV32IMA uLinux SoC | 36,939 | 34.1% | OK | 29,518 | 31.0% | OK |
+| frv32_soc | FemtoRV32 SoC | 53,405 | 57.8% | OK | 46,190 | 55.0% | Over |
+| soc | System-on-Chip | 77,942 | 76.3% | OK | 65,181 | 72.3% | Over |
+| aes_128 | AES-128 encryption | 117,407 | 100.9% | Over | 110,980 | 104.1% | Over |
 
 14 of the 15 fit a 32 x 32 `nand2_11x66` fabric. On `fabric_11x66` 12 fit: `frv32_soc` and `soc` need less
 area there but more flip-flops than its four a tile give (5,812 and 6,375 against 4,096), and `soc` more NOR2
@@ -104,7 +104,7 @@ for every synthesized design, counting the cells a tile lets stand in for others
 
 ```bash
 ./tools/synthesize_all.sh nand2_11x66 && ./tools/synthesize_all.sh nand2b_11x66 && ./tools/synthesize_all.sh fabric_11x66
-python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml fabric/fabric_11x66.yaml --live
+python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml fabric/fabric_11x66.yaml
 ```
 
 | Tiles needed, against `nand2_11x66` | `nand2_11x66` | `nand2b_11x66` | `fabric_11x66` |

@@ -441,6 +441,10 @@ opt_clean -purge
 #splitnets -ports
 opt_clean -purge
 opt -full
+
+# One wire per bit, so that a bus with one bit in use does not keep the others: insbuf buffers every alias that is
+# left, and a buffer on an unused bit drives nothing. Ports stay whole.
+splitnets
 opt_clean -purge
 
 insbuf -buf {insbuf_cell} {insbuf_in} {insbuf_out}

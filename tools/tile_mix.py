@@ -12,9 +12,9 @@ tiles' logic area the design then uses. The tiles needed are counted with the ti
 The last line compares the tiles by the geometric mean of the tiles needed, relative to the first tile given,
 over the designs that all of them have a netlist for.
 
---live leaves out the cells whose outputs go nowhere. Synthesis leaves buffers like that (insbuf buffers a
-connection between two named wires whether or not anything reads the second), ``sasic place`` gives each a
-cell all the same, and a tile with few buffers is then short of them first.
+--live leaves out the cells whose outputs go nowhere. ``sasic place`` gives each a cell all the same, so a tile
+with few of that type looks short of them. tools/synth.py leaves no such cell; a netlist from elsewhere can
+have them (Yosys's insbuf buffers every alias that is left, read or not).
 
 --search looks for a better mix of the first tile's own cell types within the sites its logic cells take now:
 the mix with the smallest geometric mean of tiles needed. Tie cells are kept as they are. It counts only the
