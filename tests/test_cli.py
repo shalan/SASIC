@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -391,6 +392,30 @@ class CliTest(unittest.TestCase):
                 self.assertEqual((rc, out), (1, ""), args)
                 self.assertTrue(err.startswith(message), err)
                 self.assertFalse(os.path.exists(out_def))
+
+    @unittest.skipUnless(shutil.which("yosys"), "needs yosys")
+    def test_a_design_given_as_verilog(self):
+        design = random_design(60, flops=5)
+        with tempfile.TemporaryDirectory() as d:
+            verilog = os.path.join(d, "design.v")
+            subprocess.run(["yosys", "-q", "-p", f"read_json {design}; write_verilog -noattr -norename {verilog}"], check=True)
+            a, b = os.path.join(d, "a.json"), os.path.join(d, "b.json")
+            tile = "fabric/nand2_11x66.yaml"
+            rc, out, err = sasic("place", tile, verilog, "--cols", "2", "--rows", "2", "--effort", "5", "-o", a)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"^sasic_top on nand2_11x66_2x2: 69 cells placed, ")
+            sasic("place", tile, design, "--cols", "2", "--rows", "2", "--effort", "5", "-o", b)
+            t = load_tile(NAND2)
+            _, pa = read_placement(a, t, load_netlist(verilog))
+            _, pb = read_placement(b, t, load_netlist(design))
+            # the same cells, each on a cell of its type; where exactly depends on the order the file lists them in
+            self.assertEqual(set(pa), set(pb))
+            out_def = os.path.join(d, "v.def")
+            rc, out, err = sasic("def", tile, verilog, a, "--tie", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            rc, out, err = sasic("place", tile, save("module m (input a); always @(a) ; endmodule", "bad.v"), "-o", a)
+            self.assertEqual((rc, out), (1, ""))
+            self.assertRegex(err, r"^sasic: \S+bad.v:1: 'always': only a gate-level netlist can be read")
 
     def test_repair_counts_constants_and_warns_about_nets_nothing_drives(self):
         cells = [("t", P + "conb_1", {"LO": [2]})]

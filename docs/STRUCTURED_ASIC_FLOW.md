@@ -759,8 +759,8 @@ WARNING: Inferred latch for signal 'q'
 The fabric's cells do not move. Placing a design is choosing, for each of its cells, which logic cell of the
 fabric stands for it:
 
-1. `sasic place` reads the mapped netlist (the `*_mapped.json` of `synth.py`) and builds the fabric from the
-   tile description.
+1. `sasic place` reads the mapped netlist (the `*_mapped.json` of `synth.py`, or a structural Verilog file) and
+   builds the fabric from the tile description.
 2. It checks that the design fits: a fabric pin for every port, a fabric cell for every cell.
 3. It makes a first placement, then shortens the wires by simulated annealing.
 4. It writes the placement: which fabric cell each cell of the design is on.
@@ -820,7 +820,7 @@ could not all be routed.
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `TILE.yaml` | Yes | Tile description |
-| `NETLIST.json` | Yes | Mapped netlist, Yosys JSON (`write_json`) |
+| `NETLIST` | Yes | Mapped netlist: Yosys JSON (`write_json`), or structural Verilog when its name ends in `.v`, `.vg` or `.sv` |
 | `-o` | Yes | The placement to write (JSON) |
 | `--cols`, `--rows` | No | Fabric size in tiles (default: the tile description's) |
 | `--margin-sites`, `--margin-rows` | No | Margin around the cells (default 10 sites, 2 rows) |
