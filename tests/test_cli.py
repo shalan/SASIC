@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 
+from sasic.clock import build_clock, clock_spec, drives, layout, read_tree
 from sasic.defout import fabric_def, placed_def
 from sasic.fabric import build_fabric
 from sasic.netlist import Netlist, load_netlist
@@ -71,6 +72,28 @@ class DefTest(unittest.TestCase):
         self.assertNotIn("- in_0 ( PIN in_0 ) ;", nets)
         terms = sum(len(t) for t in n.nets.values())
         self.assertEqual(sum(line.count("( ") for line in nets), terms + 122 - len(n.ports))
+
+    def test_the_def_with_a_clock_tree(self):
+        f = build_fabric(load_tile(NAND2), 3, 3)
+        pins = plan(f.die_w, f.die_h)
+        n = load_netlist(random_design(40, flops=20))
+        pl = constructive(f, pins, n)
+        spec = clock_spec(pins, fanout=4)
+        tree = build_clock(layout(f, pins), n, pl, spec)
+        table = drives(tree, spec)
+        plain = placed_def(f, pins, n, pl).splitlines()
+        lines = placed_def(f, pins, n, pl, (spec, tree)).splitlines()
+        # only the nets differ: the clock net is cut at every buffer
+        first = plain.index(f"NETS {len(n.nets) + 122 - len(n.ports)} ;")
+        self.assertEqual(lines[:first], plain[:first])
+        self.assertEqual(lines[first], f"NETS {len(n.nets) + 122 - len(n.ports) + len(table) - 1} ;")
+        self.assertEqual(lines[first + 1], "- clk ( PIN clk ) " + " ".join(f"( {b} A )" for b in table["clk"]) + " ;")
+        buf = table["clk"][0]
+        self.assertEqual(lines[first + 2], f"- clk_{buf} ( {buf} X ) "
+                         + " ".join(f"( {x} {'A' if x in table else 'CLK'} )" for x in table[buf]) + " ;")
+        self.assertEqual([l for l in lines[first + 1:] if not l.startswith("- clk")],
+                         [l for l in plain[first + 1:] if not l.startswith("- clk")])
+        self.assertEqual(sum(l.count(" CLK )") for l in lines), 20)
 
     def test_names_def_would_read_as_something_else(self):
         f = build_fabric(load_tile(NAND2), 3, 3)
@@ -158,6 +181,57 @@ class CliTest(unittest.TestCase):
             rc, out, err = sasic("place", "fabric/nand2_11x66.yaml", design, *size, "--seconds", "0.2", "-o", again)
             self.assertEqual((rc, err), (0, ""))
             self.assertIn(", 0.2 s of annealing, ", out)
+
+    def test_clock_then_def(self):
+        design = random_design(60, flops=30)
+        tile = "fabric/nand2_11x66.yaml"
+        with tempfile.TemporaryDirectory() as d:
+            placement, clock, out_def = (os.path.join(d, x) for x in ("p.json", "c.json", "p.def"))
+            sasic("place", tile, design, "--cols", "3", "--rows", "3", "--effort", "20", "-o", placement)
+            rc, out, err = sasic("clock", tile, design, placement, "--fanout", "4", "-o", clock)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"^sasic_top on nand2_11x66_3x3: clock clk to 30 cells through \d+ buffers in 2 levels, "
+                                  r"wire \d+\.\d\d mm, latency \d+\.\d um, skew \d+\.\d um -> " + re.escape(clock))
+            t, n = load_tile(NAND2), load_netlist(design)
+            f, pl = read_placement(placement, t, n)
+            pins = plan(f.die_w, f.die_h)
+            spec, tree = read_tree(clock, layout(f, pins), n, pl, pins)
+            self.assertEqual(spec.fanout, 4)
+            buffers = sum(1 for _, k, _ in tree.nodes if k == "buf")
+            self.assertEqual(int(re.search(r"through (\d+) buffers", out).group(1)), buffers)
+
+            rc, out, err = sasic("def", tile, design, placement, "--clock", clock, "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(out, f"sasic_top on nand2_11x66_3x3: 1305 cells, 94 of them the design's, "
+                                  f"{buffers} clock buffers, {len(n.nets)} nets -> {out_def}\n")
+            with open(out_def) as fh:
+                self.assertEqual(fh.read(), placed_def(f, pins, n, pl, (spec, tree)))
+
+            # a limit that cannot be met is a warning, the tree is still written
+            os.remove(clock)
+            rc, out, err = sasic("clock", tile, design, placement, "--max-skew", "0", "--max-latency", "1", "-o", clock)
+            self.assertEqual(rc, 0)
+            self.assertRegex(err, r"^sasic: warning: skew \d+\.\d um is over the limit of 0\.0 um\n"
+                                  r"sasic: warning: latency \d+\.\d um is over the limit of 1\.0 um\n$")
+            self.assertTrue(os.path.exists(clock))
+
+            for args, message in (
+                (("clock", tile, design, placement, "--fanout", "1", "-o", out_def),
+                 "sasic: the fanout has to be at least 2, not 1\n"),
+                (("clock", tile, design, placement, "--fanout", "2", "-o", out_def),
+                 "sasic: the tree needs 30 buffers and the fabric has 18 clock cells\n"),
+                (("clock", tile, design, placement, "--max-skew", "-1", "-o", out_def),
+                 "sasic: a length cannot be negative\n"),
+                (("def", tile, design, placement, "--clock", placement, "-o", out_def),
+                 f"sasic: {placement}: not a clock tree written by sasic clock "),
+                (("def", tile, random_design(60, flops=29), placement, "--clock", clock, "-o", out_def),
+                 f"sasic: {placement}: not a placement of sasic_top on nand2_11x66_3x3: "),
+            ):
+                os.path.exists(out_def) and os.remove(out_def)
+                rc, out, err = sasic(*args)
+                self.assertEqual((rc, out), (1, ""), args)
+                self.assertTrue(err.startswith(message), err)
+                self.assertFalse(os.path.exists(out_def))
 
     def test_place_and_def_errors(self):
         design = random_design(60, flops=5)

@@ -4,7 +4,9 @@
     sasic fabric TILE.yaml -o FABRIC.def           the fabric as a DEF: rows, cells and pins
     sasic place  TILE.yaml NETLIST.json -o PLACEMENT.json
                                                    put a synthesized design on the fabric
-    sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def
+    sasic clock  TILE.yaml NETLIST.json PLACEMENT.json -o CLOCK.json
+                                                   the clock tree of the placed design, on the fabric's clock cells
+    sasic def    TILE.yaml NETLIST.json PLACEMENT.json -o PLACED.def [--clock CLOCK.json]
                                                    the fabric with the placed design on it, as a DEF
 
 ``fabric`` and ``place`` take the fabric's size: --cols N --rows M in tiles (the description's own by default) and
@@ -17,6 +19,7 @@ import sys
 import time
 
 from . import __version__
+from .clock import FANOUT, build_clock, check_tree, clock_sinks, clock_spec, layout, metrics, missed, read_tree, write_tree
 from .defout import fabric_def, placed_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
 from .netlist import load_netlist
@@ -71,14 +74,52 @@ def cmd_place(a) -> int:
     return 0
 
 
+def _n(count: int, what: str) -> str:
+    return f"{count} {what}" if count == 1 else f"{count} {what}s"
+
+
+def _um(v, tile) -> int | None:
+    """A length given in microns, in database units."""
+    if v is not None and v < 0:
+        raise ValueError("a length cannot be negative")
+    return None if v is None else round(v * tile.dbu)
+
+
+def cmd_clock(a) -> int:
+    tile = load_tile(a.tile)
+    netlist = load_netlist(a.netlist, a.top)
+    fabric, pl = read_placement(a.placement, tile, netlist)
+    pins = plan(fabric.die_w, fabric.die_h)
+    spec = clock_spec(pins, fanout=a.fanout, bufdelay=_um(a.buffer_delay, tile),
+                      max_skew=_um(a.max_skew, tile), max_latency=_um(a.max_latency, tile))
+    lay = layout(fabric, pins)
+    tree = build_clock(lay, netlist, pl, spec)
+    errs = check_tree(lay, netlist, pl, spec, tree)
+    if errs:
+        raise AssertionError("the tree built is not a legal one: " + "; ".join(errs))
+    write_tree(a.out, netlist, spec, tree)
+    m = metrics(lay, pl, spec, tree)
+    um = tile.dbu
+    print(f"{netlist.name} on {fabric.name}: clock {spec.root} to {len(clock_sinks(netlist, spec))} cells through "
+          f"{_n(m['buffers'], 'buffer')} in {_n(m['depth'], 'level')}, wire {m['wire'] / (1000 * um):.2f} mm, "
+          f"latency {m['latency'] / um:.1f} um, skew {m['skew'] / um:.1f} um -> {a.out}")
+    for line in missed(spec, m):
+        what, value, *_, limit = line.split()
+        print(f"sasic: warning: {what} {int(value) / um:.1f} um is over the limit of {int(limit) / um:.1f} um",
+              file=sys.stderr)
+    return 0
+
+
 def cmd_def(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
     fabric, pl = read_placement(a.placement, tile, netlist)
     pins = plan(fabric.die_w, fabric.die_h)
+    clock = read_tree(a.clock, layout(fabric, pins), netlist, pl, pins) if a.clock else None
     with open(a.out, "w") as f:
-        f.write(placed_def(fabric, pins, netlist, pl))
-    print(f"{netlist.name} on {fabric.name}: {len(fabric.cells)} cells, {len(pl)} of them the design's, "
+        f.write(placed_def(fabric, pins, netlist, pl, clock))
+    buffers = f", {_n(sum(1 for _, k, _ in clock[1].nodes if k == 'buf'), 'clock buffer')}" if clock else ""
+    print(f"{netlist.name} on {fabric.name}: {len(fabric.cells)} cells, {len(pl)} of them the design's{buffers}, "
           f"{len(netlist.nets)} nets -> {a.out}")
     return 0
 
@@ -119,11 +160,28 @@ def main(argv=None) -> int:
                    help="anneal for this long instead; the result then depends on the machine")
     p.set_defaults(fn=cmd_place)
 
+    p = sub.add_parser("clock", help="build the clock tree of a placed design")
+    p.add_argument("tile", help="tile description (YAML)")
+    p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
+    p.add_argument("placement", help="the placement sasic place wrote")
+    p.add_argument("-o", "--out", required=True, help="the clock tree to write (JSON)")
+    p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
+    p.add_argument("--fanout", type=int, default=FANOUT,
+                   help=f"loads one buffer, or the clock pin, drives at most (default {FANOUT})")
+    p.add_argument("--max-skew", type=float, metavar="UM",
+                   help="limit on the skew, as a length of wire in microns (default: none)")
+    p.add_argument("--max-latency", type=float, metavar="UM",
+                   help="limit on the latency, as a length of wire in microns (default: none)")
+    p.add_argument("--buffer-delay", type=float, default=0.0, metavar="UM",
+                   help="what a buffer adds to the latency, as a length of wire in microns (default 0)")
+    p.set_defaults(fn=cmd_clock)
+
     p = sub.add_parser("def", help="write the fabric with a placed design on it as a DEF")
     p.add_argument("tile", help="tile description (YAML)")
     p.add_argument("netlist", help="the design's netlist, as Yosys JSON (write_json)")
     p.add_argument("placement", help="the placement sasic place wrote")
     p.add_argument("-o", "--out", required=True, help="the DEF to write")
+    p.add_argument("--clock", help="the clock tree sasic clock wrote; the DEF then has the clock net cut at its buffers")
     p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
     p.set_defaults(fn=cmd_def)
 

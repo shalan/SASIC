@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from .clock import ClockSpec, Tree, split_net
 from .fabric import Fabric
 from .netlist import Netlist
 from .pins import Pin
@@ -58,8 +59,12 @@ def _net(name: str) -> str:
     return _instance(stem) + bit
 
 
-def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str]) -> str:
-    """The fabric with the design on it: used cells under the design's instance names, and the design's nets."""
+def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str],
+               clock: tuple[ClockSpec, Tree] | None = None) -> str:
+    """The fabric with the design on it: used cells under the design's instance names, and the design's nets.
+
+    With a clock tree, the clock net is cut at every buffer: the pin drives the first buffers and each buffer
+    has a net of its own (see clock.split_net)."""
     check_fit(fabric, pins, netlist)
     name_of = {slot: _instance(inst) for inst, slot in pl.items()}
     clash = sorted(set(name_of.values()) & (set(fabric.cells) - set(name_of)))
@@ -73,8 +78,9 @@ def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, 
         raise PlacementError(f"{netlist.name} has a net named {clash[0]} that is not on its port {clash[0]}, "
                              "and the fabric has a pin of that name")
     out = _head(fabric, netlist.name) + _components(fabric, name_of) + _pins(pins, {p: _net(n) for p, n in net_of.items()})
-    out.append(f"NETS {len(netlist.nets) + len(spare)} ;")
-    for net, terms in netlist.nets.items():
+    nets = split_net(fabric, netlist, *clock) if clock else netlist.nets
+    out.append(f"NETS {len(nets) + len(spare)} ;")
+    for net, terms in nets.items():
         joined = " ".join(f"( PIN {pin} )" if inst is None else f"( {_instance(inst)} {pin} )" for inst, pin in terms)
         out.append(f"- {_net(net)} {joined} ;")
     out += [f"- {p} ( PIN {p} ) ;" for p in spare]

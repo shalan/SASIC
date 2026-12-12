@@ -19,7 +19,7 @@ fabric_layout:
 cell_definitions:
   sky130_fd_sc_hd__nand2_2:       { width_sites: 5 }
   sky130_fd_sc_hd__and2_1:        { width_sites: 5, role: infra }
-  sky130_fd_sc_hd__clkbuf_4:      { width_sites: 6, role: clock }
+  sky130_fd_sc_hd__clkbuf_4:      { width_sites: 6, role: clock, pins: { A: input, X: output } }
   sky130_fd_sc_hd__dfbbp_1:       { width_sites: 26 }
   sky130_fd_sc_hd__conb_1:        { width_sites: 3 }
   sky130_fd_sc_hd__tapvpwrvgnd_1: { width_sites: 1, role: infra }

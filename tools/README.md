@@ -9,7 +9,8 @@ pins) are built and designs are placed on them by the `sasic` command, see below
 fabric.yaml ─┬─► sasic fabric ──► fabric.def (rows, cells, pins)
              └─► draw-tile.py ──► tile.png
 
-design.v ────► synth.py ──► mapped.json ──► sasic place ──► placement.json ──► sasic def ──► placed.def
+design.v ────► synth.py ──► mapped.json ──► sasic place ──► placement.json ─┬──────────────────────────────┬─► sasic def ──► placed.def
+                                                                            └─► sasic clock ──► clock.json ─┘
 ```
 
 ## Core Tools
@@ -68,7 +69,7 @@ Per-design flags (e.g., `--sv` for SystemVerilog) are configured via the `DESIGN
 
 ---
 
-### sasic — Fabrics and Placement
+### sasic — Fabrics, Placement and Clock Tree
 
 Installed with the repository (`pip install -e .`); the code is in `sasic/`.
 
@@ -96,8 +97,10 @@ sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def
 ```bash
 sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json --cols 10 --rows 10 \
   -o output/arith.place.json
+sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+  -o output/arith.clock.json
 sasic def   fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
-  -o output/arith.def
+  --clock output/arith.clock.json -o output/arith.def
 ```
 
 | Flag (`place`) | Description |
@@ -120,8 +123,32 @@ of the fabric of its own type:
 - **Spreading.** No tile takes more of the design than half its logic cells (or 1.2 times the average).
 - **Repeatable.** The same netlist, fabric, seed and effort give the same placement again.
 
+| Flag (`clock`) | Description |
+|------|-------------|
+| `--fanout` | Loads one buffer, or the clock pin, drives at most (default 16) |
+| `--max-skew`, `--max-latency` | Limits on the tree's skew and latency, as lengths of wire in microns (default: none) |
+| `--buffer-delay` | What a buffer adds to the latency, as a length of wire in microns (default 0) |
+| `--top` | The design's module (default: the one Yosys marked as top) |
+
+`clock` builds the clock tree of a placed design from the fabric's clock buffers (the cell types with
+`role: clock` in the tile file, which also names their pins: `pins: { A: input, X: output }`):
+
+- **Shape.** Every cell on the clock is reached from the clock pin through the same number of buffers, and
+  nothing drives more than `--fanout` loads. The number of levels is the fewest that reaches every cell.
+- **Buffers.** Two groupings are tried, one cutting the cells in halves from the top and one clustering them
+  from the bottom. Each buffer then goes to a free clock cell near what it drives, and single buffers are moved
+  while that evens out the paths.
+- **Model.** Latency is the length of wire from the pin, between cell centres; skew is the longest less the
+  shortest. It is a guide: timing analysis of the placed DEF with a propagated clock gives the real figures.
+- **Limits.** With `--max-skew` or `--max-latency`, cells at the extremes are moved between buffers to meet
+  them. A limit that is missed is a warning, and the tree is still written.
+- **Output.** A JSON file: for the clock pin and for each buffer used (by its fabric cell), what it drives.
+
 `def` writes the fabric's DEF with the design's instance names on the cells it uses and a `NETS` section.
-Cells the design does not use keep their fabric names and are connected to nothing.
+Cells the design does not use keep their fabric names and are connected to nothing. With `--clock`, the clock
+net is cut at the tree's buffers: the pin's net keeps its name and ends at the first buffers, and each buffer
+drives a net named after the clock net and the buffer, such as `clk_T8Y5__R5_CB`. Buffers the tree does not use
+stay unconnected.
 
 `sasic` replaces `gen_fabric_cells_by_tile.py`, `gen_pins_yaml.py`, `check_pin_tracks.py`,
 `check_pin_overlap.py` and `place.py`. `visualize_placement.py` read `place.py`'s output and is gone with it;
