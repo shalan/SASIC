@@ -176,6 +176,17 @@ sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json ou
 The netlist can be the Yosys JSON `synth.py` writes or a structural Verilog file (`.v`): one flat module of
 cells with named connections.
 
+`sasic draw` makes a picture of the placement, an SVG that any browser opens: the design's cells on the
+fabric's tiles, and with `--clock`, `--repair` and `--hold` the clock tree and the buffers each took. Pointing
+at a cell shows its name. This is the 6502 on 10 × 10 tiles:
+
+```bash
+sasic draw fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json output/6502.place.json \
+  --clock output/6502.clock.json --repair output/6502.repair.json -o output/6502.svg
+```
+
+![The 6502 placed on a 10 by 10 fabric, with its clock tree](docs/placement_6502.svg)
+
 A first placement puts each cell near what it connects to; simulated annealing then shortens the wires
 (`--effort` moves per cell, 1000 by default). The same inputs, `--seed` and `--effort` give the same placement
 again. A design the fabric has too few cells for is refused, with what is short.

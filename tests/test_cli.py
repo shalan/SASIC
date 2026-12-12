@@ -8,6 +8,7 @@ import unittest
 
 from sasic.clock import build_clock, clock_spec, drives, layout, read_tree
 from sasic.defout import design_nets, fabric_def, placed_def
+from sasic.draw import placement_svg
 from sasic.fabric import build_fabric
 from sasic.hold import read_hold
 from sasic.netlist import Netlist, load_netlist
@@ -351,6 +352,16 @@ class CliTest(unittest.TestCase):
             self.assertEqual((rc, err), (0, ""))
             self.assertEqual(out, "sasic_top on nand2_11x66_3x3: 1 endpoint with hold slack under 0 ns, 1 padded with "
                                   f"1 of the 36 free buffers, 4 buffers in front of 2 endpoints in all -> {hold}\n")
+            picture = os.path.join(d, "p.svg")
+            rc, out, err = sasic("draw", tile, design, placement, "--clock", clock, "--repair", repair, "--hold", hold,
+                                 "-o", picture)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(out, "sasic_top on nand2_11x66_3x3: 94 cells, its clock tree, 2 repair buffers, "
+                                  f"4 hold buffers drawn -> {picture}\n")
+            with open(picture) as fh:
+                self.assertEqual(fh.read(), placement_svg(f, pins, n, pl, tree, rep, read_hold(hold, f, pins, n, pl, rep)))
+            rc, out, err = sasic("draw", tile, design, placement, "-o", picture)
+            self.assertEqual((rc, out, err), (0, f"sasic_top on nand2_11x66_3x3: 94 cells drawn -> {picture}\n", ""))
             # a padding is of one placement and one repair: without the repair its buffers may be the repair's
             with open(slacks, "w") as fh:
                 fh.write("nothing to see\n")

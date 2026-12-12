@@ -10,6 +10,8 @@
                                                    nets with too many loads, repeated through spare buffers
     sasic hold   TILE.yaml NETLIST PLACEMENT.json SLACKS.txt -o HOLD.json [--add HOLD.json]
                                                    spare buffers in front of the endpoints a timer says fail hold
+    sasic draw   TILE.yaml NETLIST PLACEMENT.json -o PICTURE.svg [--clock CLOCK.json] [--repair REPAIR.json]
+                 [--hold HOLD.json]                a picture of the placed design
     sasic def    TILE.yaml NETLIST PLACEMENT.json -o PLACED.def [--clock CLOCK.json] [--repair REPAIR.json]
                  [--hold HOLD.json] [--tie]        the fabric with the placed design on it, as a DEF
 
@@ -27,6 +29,7 @@ import time
 
 from . import __version__
 from .clock import FANOUT, build_clock, check_tree, clock_sinks, clock_spec, layout, metrics, missed, read_tree, write_tree
+from .draw import write_svg
 from .defout import design_nets, fabric_def, placed_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
 from .hold import MAX_PAD, PER_BUFFER, pad_hold, read_hold, read_slacks, write_hold
@@ -213,6 +216,26 @@ def cmd_hold(a) -> int:
     return 0
 
 
+def cmd_draw(a) -> int:
+    tile = load_tile(a.tile)
+    netlist = load_netlist(a.netlist, a.top)
+    fabric, pl = read_placement(a.placement, tile, netlist)
+    pins = plan(fabric.die_w, fabric.die_h)
+    clock = read_tree(a.clock, layout(fabric, pins), netlist, pl, pins) if a.clock else None
+    repair = read_repair(a.repair, fabric, pins, netlist, pl) if a.repair else None
+    hold = read_hold(a.hold, fabric, pins, netlist, pl, repair) if a.hold else None
+    write_svg(a.out, fabric, pins, netlist, pl, clock, repair, hold)
+    extra = ""
+    if clock:
+        extra += ", its clock tree"
+    if repair:
+        extra += f", {_n(len(repair.buffers(netlist)), 'repair buffer')}"
+    if hold:
+        extra += f", {_n(len(hold.buffers()), 'hold buffer')}"
+    print(f"{netlist.name} on {fabric.name}: {_n(len(pl), 'cell')}{extra} drawn -> {a.out}")
+    return 0
+
+
 def cmd_def(a) -> int:
     tile = load_tile(a.tile)
     netlist = load_netlist(a.netlist, a.top)
@@ -327,6 +350,17 @@ def main(argv=None) -> int:
                    help=f"buffers in front of one endpoint at most (default {MAX_PAD})")
     p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
     p.set_defaults(fn=cmd_hold)
+
+    p = sub.add_parser("draw", help="draw a placed design as an SVG picture")
+    p.add_argument("tile", help="tile description (YAML)")
+    p.add_argument("netlist", help="the design's netlist: Yosys JSON (write_json), or structural Verilog (.v)")
+    p.add_argument("placement", help="the placement sasic place wrote")
+    p.add_argument("-o", "--out", required=True, help="the picture to write (SVG)")
+    p.add_argument("--clock", help="the clock tree sasic clock wrote, to draw it")
+    p.add_argument("--repair", help="the repair sasic repair wrote, to draw its buffers")
+    p.add_argument("--hold", help="the padding sasic hold wrote, to draw its buffers")
+    p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
+    p.set_defaults(fn=cmd_draw)
 
     p = sub.add_parser("def", help="write the fabric with a placed design on it as a DEF")
     p.add_argument("tile", help="tile description (YAML)")

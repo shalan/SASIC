@@ -252,6 +252,20 @@ open (18,307 of them for `arith` on 10 × 10 tiles). Each is put on a net `tie_h
 - **Too few.** A tile whose tie cells cannot hold its open inputs is an error. Both tiles in `fabric/` have
   eleven tie cells, one a row, which is enough for a tile with nothing placed on it.
 
+**A picture.** `sasic draw` writes the placement as an SVG, which any browser opens and which needs no
+library to make:
+
+```bash
+sasic draw fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json output/6502.place.json \
+  --clock output/6502.clock.json --repair output/6502.repair.json -o output/6502.svg
+```
+
+Each tile is a grey field with the design's cells on it; the fabric cells left free are not drawn one by one.
+`--clock` adds the clock tree, a line from each driver to what it drives, and its buffers; `--repair` and
+`--hold` add the buffers they took. The pins the design uses are marked on the die's edge. Pointing at a cell
+or a pin shows its name, and the legend counts what is drawn. The colours follow the viewer's light or dark
+setting.
+
 **Hold padding.** A flip-flop fails hold when its data changes too soon after the clock edge. Whether one does
 is for a timer to say, with the clock tree and the wires in: `sasic` has no timer. Give `sasic hold` the
 timer's answer and it puts spare buffers between each failing endpoint and its net:
@@ -282,7 +296,7 @@ sasic def  fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json ou
 
 `sasic` replaces `gen_fabric_cells_by_tile.py`, `gen_pins_yaml.py`, `check_pin_tracks.py`,
 `check_pin_overlap.py` and `place.py`. `visualize_placement.py` read `place.py`'s output and is gone with it;
-`sasic` draws no picture of a placement yet. `draw-fp.py` still reads the `pins.yaml` the old pin script
+`sasic draw` draws a placement now. `draw-fp.py` still reads the `pins.yaml` the old pin script
 wrote, which nothing produces any more.
 
 ---
