@@ -1,4 +1,4 @@
-// tt_warp.v — Single-file TT design: Demoscene VGA tunnel + music
+// tt_warp.sv — Single-file TT design (SystemVerilog: it uses static casts): Demoscene VGA tunnel + music
 // Source: https://github.com/sylefeb/tt08-compo-entry
 // SPDX-License-Identifier: Apache-2.0
 `default_nettype none

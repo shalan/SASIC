@@ -46,27 +46,30 @@ Infrastructure: same as nand2_11x66. The tie cells are at the right end of every
 
 ## Design Portfolio
 
-15 designs tested across both fabrics. Results below are for the **nand2_11x66** fabric.
+15 designs, synthesized for both fabrics with Yosys 0.68 (`./tools/synthesize_all.sh`). Cells are the mapped
+cells of the design; utilization is their area against the logic cells of a 32 x 32 fabric.
 
-| Design | Description | Cells | Util% | Status |
-|--------|-------------|------:|------:|--------|
-| arith | Arithmetic test | 549 | 0.4% | OK |
-| tt_bit_serial_cpu | 8-bit bit-serial CPU | 1,826 | 1.7% | OK |
-| tt_spi_pwm | SPI PWM generator | 2,234 | 2.0% | OK |
-| vga_glyph_demo | VGA glyph renderer | 2,689 | 2.0% | OK |
-| uart_to_spi_bridge | UART-to-SPI bridge | 2,460 | 2.2% | OK |
-| 6502 | 6502 microprocessor | 3,514 | 2.9% | OK |
-| tt_warp | Demoscene VGA + music | 10,139 | 8.0% | OK |
-| z80 | Z80 microprocessor | 12,605 | 9.0% | OK |
-| tt_tiny_nn | Neural network inference | 14,819 | 12.1% | OK |
-| tt_uart_rv32i | RV32I RISC-V + UART | 21,377 | 21.1% | OK |
-| tt_sha256 | SHA-256 processor | 34,438 | 30.0% | OK |
-| tt_kianv_rv32ima | RV32IMA uLinux SoC | 37,425 | 35.4% | OK |
-| frv32_soc | FemtoRV32 SoC | 53,881 | 59.7% | OK |
-| soc | System-on-Chip | 78,369 | 78.7% | OK |
-| aes_128 | AES-128 encryption | 121,825 | 106.5% | Over |
+| Design | Description | `nand2_11x66` cells | Util% | | `fabric_11x66` cells | Util% | |
+|--------|-------------|------:|------:|---|------:|------:|---|
+| arith | Arithmetic test | 553 | 0.4% | OK | 415 | 0.3% | OK |
+| tt_bit_serial_cpu | 8-bit bit-serial CPU | 1,744 | 1.6% | OK | 1,449 | 1.5% | OK |
+| tt_spi_pwm | SPI PWM generator | 2,229 | 2.0% | OK | 1,781 | 1.8% | OK |
+| vga_glyph_demo | VGA glyph renderer | 2,692 | 2.0% | OK | 2,134 | 1.8% | OK |
+| uart_to_spi_bridge | UART-to-SPI bridge | 2,466 | 2.2% | OK | 1,764 | 1.9% | OK |
+| 6502 | 6502 microprocessor | 3,240 | 2.7% | OK | 2,404 | 2.4% | OK |
+| tt_warp | Demoscene VGA + music (SystemVerilog) | 10,123 | 7.7% | OK | 8,458 | 7.2% | OK |
+| z80 | Z80 microprocessor | 12,385 | 8.6% | OK | 8,733 | 7.7% | OK |
+| tt_tiny_nn | Neural network inference | 14,765 | 11.8% | OK | 12,038 | 10.9% | OK |
+| tt_uart_rv32i | RV32I RISC-V + UART | 21,327 | 20.5% | OK | 15,348 | 18.0% | OK |
+| tt_sha256 | SHA-256 processor | 34,511 | 29.3% | OK | 25,297 | 25.8% | OK |
+| tt_kianv_rv32ima | RV32IMA uLinux SoC | 37,601 | 34.5% | OK | 30,180 | 31.4% | OK |
+| frv32_soc | FemtoRV32 SoC | 53,840 | 58.1% | OK | 46,625 | 55.3% | Over |
+| soc | System-on-Chip | 78,646 | 76.8% | OK | 65,885 | 72.7% | Over |
+| aes_128 | AES-128 encryption | 121,829 | 103.7% | Over | 115,402 | 106.9% | Over |
 
-14 of 15 designs fit within a single tile array.
+14 of the 15 fit a 32 x 32 `nand2_11x66` fabric. On `fabric_11x66` 12 fit: `frv32_soc` and `soc` need less
+area there but more flip-flops than its four a tile give (5,812 and 6,375 against 4,096), and `soc` more NOR2
+gates as well.
 
 ## Directory Structure
 
