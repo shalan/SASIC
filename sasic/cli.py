@@ -32,7 +32,7 @@ from .pins import plan
 from .place import MOVES_PER_CELL, anneal, constructive, read_placement, wirelength, write_placement
 from .power import build_grid, grid_problems
 from .repair import CONSTANT, MAX_FANOUT, buffer_nets, free_buffers, read_repair, write_repair
-from .tie import open_inputs
+from .tie import far_constants, open_inputs
 from .tile import load_tile
 
 
@@ -175,7 +175,7 @@ def cmd_repair(a) -> int:
     constants = sum(1 for r in report if r[2] == CONSTANT)
     print(f"{netlist.name} on {fabric.name}: {_n(len(report), 'net')} over the fanout limit of {a.max_fanout}, "
           f"{len(repair.nets)} repeated through {used} of the {_n(free, 'free buffer')}"
-          + (f", {_n(constants, 'constant')} left as {'it is' if constants == 1 else 'they are'}" if constants else "")
+          + (f", {_n(constants, 'constant')} left to sasic def --tie" if constants else "")
           + f" -> {a.out}")
     left = [r for r in report if not isinstance(r[2], int) and r[2] != CONSTANT]
     for net, loads, why in left[:SHOWN]:
@@ -201,7 +201,11 @@ def cmd_def(a) -> int:
     if repair:
         extra += f", {_n(len(repair.buffers(netlist)), 'buffer')} on {_n(len(repair.nets), 'repeated net')}"
     if a.tie:
-        extra += f", {_n(len(open_inputs(fabric, pl, design_nets(fabric, netlist, pl, clock, repair))), 'open input')} tied"
+        nets = design_nets(fabric, netlist, pl, clock, repair)
+        extra += f", {_n(len(open_inputs(fabric, pl, nets)), 'open input')} tied"
+        far = len(far_constants(fabric, pl, nets))
+        if far:
+            extra += f", {_n(far, 'load')} of constants tied in {'its own tile' if far == 1 else 'their own tiles'}"
     print(f"{netlist.name} on {fabric.name}: {len(fabric.cells)} cells, {len(pl)} of them the design's{extra}, "
           f"{len(netlist.nets)} nets{_grid_note(fabric, not a.no_power)} -> {a.out}")
     return 0

@@ -23,7 +23,7 @@ from .place import centre, clock_nets
 
 # loads one driver sees at most before its net is repeated, unless told otherwise
 MAX_FANOUT = 16
-# why a net held by a tie cell is left as it is
+# why a net held by a tie cell is left as it is: sasic def --tie spreads its loads over tie cells (tie.py)
 CONSTANT = "it is a constant"
 
 Term = tuple  # (instance or fabric cell, pin), or (None, port)

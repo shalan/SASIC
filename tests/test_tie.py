@@ -6,7 +6,7 @@ from sasic.netlist import Netlist, load_netlist
 from sasic.pins import plan
 from sasic.place import constructive
 from sasic.repair import apply, buffer_nets
-from sasic.tie import TIE_FANOUT, TieError, open_inputs, tie_nets
+from sasic.tie import TIE_FANOUT, TieError, far_constants, open_inputs, tie_nets
 from sasic.tile import load_tile
 
 from test_netlist import P, random_design
@@ -130,6 +130,38 @@ class TieTest(unittest.TestCase):
         for k in hi:
             self.assertRegex(k, r"^tie_hi_T0Y0__R\d+_CB1R$")
             self.assertEqual(pl[out[k][0][0]], k[len("tie_hi_"):])
+
+    def test_a_constant_of_the_design_stays_in_its_tile(self):
+        # one tie cell of the design holds inputs high all over the fabric, and a port
+        cells = {"k": TIE, "near": INV, "far": INV, "gate": NAND, "ff": FF}
+        pl = {"k": "T0Y0__R0_CB1R", "near": "T0Y0__R0_I2L", "far": "T2Y1__R0_I2L", "gate": "T3Y3__R0_N2L_0",
+              "ff": "T3Y3__R0_DFR"}
+        one = [("k", "HI"), ("near", "A"), ("far", "A"), ("gate", "B"), ("ff", "RESET_B"), (None, "out_0")]
+        n = Netlist("one", "one.json", cells, {"out_0": "output"}, {"one": one})
+        self.assertEqual(far_constants(self.f, pl, n.nets),
+                         [("one", ("far", "A"), "hi"), ("one", ("gate", "B"), "hi"), ("one", ("ff", "RESET_B"), "hi")])
+        out = tie_nets(self.f, n, pl, n.nets)
+        self.assertEqual(open_inputs(self.f, pl, out), [])
+        # the load in the tie cell's own tile and the port stay; that net then takes spare inputs of its tile
+        self.assertEqual(out["one"][:3], [("k", "HI"), ("near", "A"), (None, "out_0")])
+        self.assertTrue(all(self.f.cells[c].tx == self.f.cells[c].ty == 0 for c, _ in out["one"][3:]))
+        # each of the others is held high by a tie cell of its own tile, whatever the tile would hold the pin at
+        net_of = {term: k for k, v in out.items() for term in v[1:]}
+        for inst, pin in (("far", "A"), ("gate", "B"), ("ff", "RESET_B")):
+            net = net_of[inst, pin]
+            tie = self.f.cells[out[net][0][0]]
+            self.assertTrue(net.startswith("tie_hi_"), net)
+            self.assertEqual((tie.tx, tie.ty), (self.f.cells[pl[inst]].tx, self.f.cells[pl[inst]].ty))
+            self.assertEqual(out[net][0][1], "HI")
+        # an inverter's and a nand's input is held low when nothing drives it, a flip-flop's reset too
+        self.assertEqual((self.types[INV].inputs["A"], self.types[NAND].inputs["B"], self.types[FF].inputs["RESET_B"]),
+                         ("lo", "lo", "lo"))
+        # no tie net leaves its tile
+        for k, v in out.items():
+            self.assertEqual(len({(self.f.cells[pl.get(c, c)].tx, self.f.cells[pl.get(c, c)].ty) for c, _ in v if c}), 1, k)
+        # nothing far: the nets are the ones tie-off gave before
+        local = {"one": one[:2] + one[-1:]}
+        self.assertEqual(far_constants(self.f, pl, local), [])
 
     def test_too_few_tie_cells(self):
         with self.assertRaisesRegex(TieError, r"^tile 0,0 of nand2_11x66_4x4 has 177 open inputs to hold lo, "

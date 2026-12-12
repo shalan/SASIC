@@ -7,6 +7,11 @@ cells: the cell types with a ``hi`` or a ``lo`` pin.
 
 No tie wire leaves its tile. Within a tile each open input goes to the nearest tie output with room, and an
 output nothing uses yet is taken before a constant net of the design that already runs there.
+
+That holds for the design's own constants too. Synthesis gives a design one tie cell for all its ones and one
+for all its zeros, so a constant net can have hundreds of loads all over the fabric. Each load that sits in
+another tile than its tie cell is taken off that net and held, at the same level, by a tie cell of its own
+tile. The design's tie cell keeps the loads of its own tile and the ports it drives.
 """
 from __future__ import annotations
 
@@ -41,15 +46,37 @@ def open_inputs(fabric: Fabric, pl: dict[str, str], nets: dict[str, list[Term]])
             for pin, level in types[c.type].inputs.items() if (c.name, pin) not in on_a_net]
 
 
+def far_constants(fabric: Fabric, pl: dict[str, str], nets: dict[str, list[Term]]) -> list[tuple[str, Term, str]]:
+    """The loads of constant nets that sit in another tile than the tie cell that drives them, as
+    (net, load, level). A port is no such load: it is in no tile."""
+    types = fabric.tile.celltypes
+    out = []
+    for net, terms in nets.items():
+        for cell, pin in terms:
+            slot = fabric.cells[pl.get(cell, cell)] if cell is not None else None
+            level = types[slot.type].pins.get(pin) if slot else None
+            if level in ("hi", "lo"):
+                out += [(net, (c, p), level) for c, p in terms if c is not None and (c, p) != (cell, pin)
+                        and (fabric.cells[pl.get(c, c)].tx, fabric.cells[pl.get(c, c)].ty) != (slot.tx, slot.ty)]
+                break
+    return out
+
+
 def tie_nets(fabric: Fabric, netlist: Netlist, pl: dict[str, str], nets: dict[str, list[Term]],
              fanout: int = TIE_FANOUT) -> dict[str, list[Term]]:
     """The nets with every open input tied: new nets from free tie outputs, named ``tie_<level>_<tie cell>``, come
     after the others, and a constant net of the design that took spare inputs of its tile has them at its end.
+    A constant net loses its loads in other tiles than its tie cell: they are tied in their own (far_constants).
 
     A cell of the design is named by its instance, any other by its fabric cell. TieError when a tile's tie cells
     cannot hold all its open inputs."""
     types = fabric.tile.celltypes
-    todo = open_inputs(fabric, pl, nets)
+    # the level a load taken off a constant net is held at: its net's, whatever the tile says of the pin
+    moved = {(net, term): level for net, term, level in far_constants(fabric, pl, nets)}
+    if moved:
+        nets = {net: [t for t in terms if (net, t) not in moved] for net, terms in nets.items()}
+    level_of = {(pl.get(cell, cell), pin): level for (_, (cell, pin)), level in moved.items()}
+    todo = [(name, pin, level_of.get((name, pin), level)) for name, pin, level in open_inputs(fabric, pl, nets)]
     inst_of = {slot: inst for inst, slot in pl.items()}
     # tie outputs already on a net: (fabric cell, level) -> the net
     busy = {}
