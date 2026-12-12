@@ -353,3 +353,32 @@ python3 tools/resource_report.py \
 python3 tools/resource_report.py --fabric fabric/fabric_11x66.yaml
 ```
 
+### tile_mix.py — Tiles a Design Needs, and a Better Mix
+
+For every design synthesized for a tile it gives the tiles the design needs, the cell type that sets that
+number and how much of those tiles' logic area the design then uses. Stand-ins count as `sasic place` uses
+them. Several tiles are compared by the geometric mean over the designs all of them have a netlist for.
+
+```bash
+./tools/synthesize_all.sh nand2_11x66 && ./tools/synthesize_all.sh fabric_11x66
+python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/fabric_11x66.yaml --live
+```
+
+```
+design                                     nand2_11x66                      fabric_11x66
+                        tiles       runs out of   used    tiles       runs out of   used
+6502                     35.8     inv_2+nand2_2    78%     35.8           dfbbp_1    70%
+frv32_soc               726.5           dfbbp_1    84%   1453.0           dfbbp_1    40%
+...
+tiles needed relative to nand2_11x66, geometric mean over 15 designs, cells that drive nothing left out: nand2_11x66 1.00, fabric_11x66 1.25
+```
+
+| Option | |
+|--------|---|
+| `--synth DIR` | where the mapped netlists are (`designs/synth`) |
+| `--live` | leave out cells whose outputs go nowhere. Synthesis leaves buffers like that (268 of the 335 in `tt_spi_pwm` on `nand2_11x66`); `sasic place` gives each a cell all the same |
+| `--search` | look for a better mix of the first tile's own cell types within the sites its logic cells take now |
+
+`inv_2+nand2_2` means the two together: every inverter and every NAND gate of that many tiles is in use, some
+NAND gates as inverters. The number is a count of cells: it says nothing of routing or timing, and `--search`
+does not check that its mix can be laid out in rows.

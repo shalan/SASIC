@@ -95,6 +95,7 @@ sasic/
     synth.py              Yosys synthesis wrapper
     synthesize_all.sh     Batch synthesis for all designs
     resource_report.py    Fabric utilization reporting
+    tile_mix.py           Tiles each design needs of a tile; search for a better mix of cells
     draw-tile.py          Tile layout visualization
     draw-fp.py            Interactive floorplan viewer
   docs/                 Flow guide (STRUCTURED_ASIC_FLOW.md), design guides, pictures
