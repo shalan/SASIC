@@ -1063,13 +1063,13 @@ design's own cells that the netlist leaves open.
 least at when hot: inputs low for `nand2`, `nand3`, `inv` and `and2`, high for `nor2`, `buf_2` and `clkbuf_4`;
 an unused flip-flop is held in reset (`RESET_B` low, `SET_B` high) with its clock and data low.
 
-**The tie cells.** The cell types with a `hi` or a `lo` pin (`conb_1`, eleven a tile in `nand2_11x66`). No tie
+**The tie cells.** The cell types with a `hi` or a `lo` pin (`conb_1`, eleven a tile in both tiles). No tie
 wire leaves its tile. Within a tile each input goes to the nearest tie output with room, 32 inputs an output,
 so each tie cell collects the inputs around it. An output nothing uses yet is taken before one the design
 already uses for a constant of its own; that net then takes the spare inputs at its end.
 
 **When it cannot be done.** A tile whose tie cells cannot hold its open inputs is an error and no DEF is
-written. `fabric_11x66` has no tie cells, so nothing placed on it can be tied.
+written. Both tiles in `fabric/` have enough for a tile with nothing placed on it.
 
 **Measured.** In the same analysis, the inputs OpenROAD reports as unconnected go from 13,378 to 0 for the 6502
 and from 56,499 to 0 for the Z80, and the timing figures do not change.
