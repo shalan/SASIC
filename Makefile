@@ -44,6 +44,7 @@ test:
 gen-tile-images:
 	python3 tools/draw-tile.py fabric/fabric_11x66.yaml -o docs/tile_11x66.png
 	python3 tools/draw-tile.py fabric/nand2_11x66.yaml -o docs/tile_nand2_11x66.png
+	python3 tools/draw-tile.py fabric/nand2b_11x66.yaml -o docs/tile_nand2b_11x66.png
 
 clean:
 	rm -rf $(SYNTH_DIR) *.log techmap_whitelist.v __pycache__ tools/__pycache__

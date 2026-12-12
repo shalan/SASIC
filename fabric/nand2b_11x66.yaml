@@ -1,0 +1,166 @@
+# ==============================================================================
+# Fabric Definition for Sky130 Structured ASIC - the NAND2 tile, rebalanced
+#
+# Geometry: 66 sites wide, 11 rows high (~30.36um x 29.92um), as nand2_11x66.
+# Tapping:  a tap at sites 0 and 33 of every row.
+# Tie:      conb_1 after the tap at site 33 of every row (sites 34-36).
+#
+# Per tile: 67 nand2_2, 25 inv_2, 9 dfrtp_1, 7 buf_2 for logic; 11 conb_1; 2 clkbuf_4;
+# 1 and2_1, 22 taps and 9 decap_4.
+#
+# The flip-flop is dfrtp_1: 20 sites against the 26 of dfbbp_1. It has a reset, no set and no inverted output;
+# synthesis makes a flip-flop that is set from one that is reset, between two inverters. The sites that frees
+# hold one more flip-flop, one more NAND gate, six more inverters and two more buffers than nand2_11x66 has.
+# The designs in designs/src need 0.90 of the tiles they need of that tile (docs/STRUCTURED_ASIC_FLOW.md,
+# section 1.5).
+# ==============================================================================
+fabric_info:
+  technology: "sky130"
+  site_dimensions_um: { width: 0.46, height: 2.72 }
+  units: 1000
+  site_name: "unithd"
+fabric_layout:
+  tiles_x: 32
+  tiles_y: 32
+# role: what a cell type is for. logic (the default) is what a design is mapped onto, clock is kept for the
+# clock tree, infra (taps, decaps, the scan gate) is never given to a design.
+# pins: the signal pins; hi and lo are the constant outputs of a tie cell.
+# tie_off: the level an input is held at when nothing drives it, lo unless given. The levels are the ones each
+# cell leaks least at when hot (sky130_fd_sc_hd at 100 C).
+# buffer: spare cells of this type repeat nets with too many loads. max_fanout: a lower limit for a weak driver.
+# stands_in: a type this cell can take the place of, for designs with more cells of that type than the fabric
+# has: each of this cell's pins is given the pin of that type it is, or the level it is held at.
+cell_definitions:
+  sky130_fd_sc_hd__nand2_2:       { width_sites: 5, pins: { A: input, B: input, Y: output },
+                                    stands_in: { sky130_fd_sc_hd__inv_2: { A: A, B: hi, Y: Y } } }
+  sky130_fd_sc_hd__and2_1:        { width_sites: 5, role: infra, pins: { A: input, B: input, X: output } }
+  sky130_fd_sc_hd__clkbuf_4:      { width_sites: 6, role: clock, pins: { A: input, X: output }, tie_off: { A: hi } }
+  # an unused flip-flop is held in reset with its clock low
+  sky130_fd_sc_hd__dfrtp_1:       { width_sites: 20, max_fanout: 8,
+                                    pins: { CLK: input, D: input, RESET_B: input, Q: output } }
+  sky130_fd_sc_hd__conb_1:        { width_sites: 3, pins: { HI: hi, LO: lo } }
+  sky130_fd_sc_hd__tapvpwrvgnd_1: { width_sites: 1, role: infra }
+  sky130_fd_sc_hd__decap_4:       { width_sites: 4, role: infra }
+  sky130_fd_sc_hd__inv_2:         { width_sites: 3, pins: { A: input, Y: output } }
+  sky130_fd_sc_hd__buf_2:         { width_sites: 4, buffer: true, pins: { A: input, X: output }, tie_off: { A: hi } }
+
+# The power grid, with straps at the same places in every tile. Distances in microns; a strap is placed by
+# its centre, from the tile's lower left corner. The straps of a direction are half a tile apart, the vertical
+# ones starting over the tap column at the tile's left edge. The rings are drawn when the fabric's margin has
+# room for them (16 sites and 3 rows; sasic fabric --rings and sasic place --rings make it that).
+power:
+  nets:       { power: VPWR, ground: VGND }
+  pins:       { power: [VPWR, VPB], ground: [VGND, VNB] }
+  rails:      { layer: met1, width: 0.48 }
+  vertical:   { layer: met4, width: 1.6, power: [16.10], ground: [0.92] }
+  horizontal: { layer: met5, width: 1.6, power: [22.44], ground: [7.48] }
+  ring:       { width: 1.6, spacing: 1.7, core_offset: 1.5, die_offset: 0.8 }
+
+tile_definition:
+  dimensions_sites: { width: 66, height: 11 }
+  cells:
+    # row 0: tap | buffer, inverter, 5 NAND2s | tap, tie | clock buffer, 4 NAND2s, inverter
+    - { template_name: "R0_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 0 } }
+    - { template_name: "R0_B2L",   cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 1,  y: 0 } }
+    - { template_name: "R0_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 5,  y: 0 } }
+    - { template_name: "R0_N2L",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 8,  y: 0 }, repeat: 5, spacing: 5 }
+    - { template_name: "R0_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 0 } }
+    - { template_name: "R0_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 0 } }
+    - { template_name: "R0_CB",    cell_type: "sky130_fd_sc_hd__clkbuf_4",      origin_sites: { x: 37, y: 0 } }
+    - { template_name: "R0_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 43, y: 0 }, repeat: 4, spacing: 5 }
+    - { template_name: "R0_I2R",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 63, y: 0 } }
+    # row 1: tap | 4 inverters, flip-flop | tap, tie | 5 NAND2s, decap
+    - { template_name: "R1_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 1 } }
+    - { template_name: "R1_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 1,  y: 1 }, repeat: 4, spacing: 3 }
+    - { template_name: "R1_DFL",   cell_type: "sky130_fd_sc_hd__dfrtp_1",       origin_sites: { x: 13, y: 1 } }
+    - { template_name: "R1_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 1 } }
+    - { template_name: "R1_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 1 } }
+    - { template_name: "R1_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 37, y: 1 }, repeat: 5, spacing: 5 }
+    - { template_name: "R1_C4R",   cell_type: "sky130_fd_sc_hd__decap_4",       origin_sites: { x: 62, y: 1 } }
+    # row 2: tap | decap, inverter, 5 NAND2s | tap, tie | flip-flop, NAND2, buffer
+    - { template_name: "R2_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 2 } }
+    - { template_name: "R2_C4L",   cell_type: "sky130_fd_sc_hd__decap_4",       origin_sites: { x: 1,  y: 2 } }
+    - { template_name: "R2_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 5,  y: 2 } }
+    - { template_name: "R2_N2L",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 8,  y: 2 }, repeat: 5, spacing: 5 }
+    - { template_name: "R2_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 2 } }
+    - { template_name: "R2_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 2 } }
+    - { template_name: "R2_DFR",   cell_type: "sky130_fd_sc_hd__dfrtp_1",       origin_sites: { x: 37, y: 2 } }
+    - { template_name: "R2_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 57, y: 2 } }
+    - { template_name: "R2_B2R",   cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 62, y: 2 } }
+    # row 3: tap | 4 inverters, flip-flop | tap, tie | scan gate, 4 NAND2s, buffer
+    - { template_name: "R3_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 3 } }
+    - { template_name: "R3_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 1,  y: 3 }, repeat: 4, spacing: 3 }
+    - { template_name: "R3_DFL",   cell_type: "sky130_fd_sc_hd__dfrtp_1",       origin_sites: { x: 13, y: 3 } }
+    - { template_name: "R3_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 3 } }
+    - { template_name: "R3_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 3 } }
+    - { template_name: "R3_A1",    cell_type: "sky130_fd_sc_hd__and2_1",        origin_sites: { x: 37, y: 3 } }
+    - { template_name: "R3_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 42, y: 3 }, repeat: 4, spacing: 5 }
+    - { template_name: "R3_B2R",   cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 62, y: 3 } }
+    # row 4: tap | buffer, inverter, 5 NAND2s | tap, tie | flip-flop, NAND2, decap
+    - { template_name: "R4_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 4 } }
+    - { template_name: "R4_B2L",   cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 1,  y: 4 } }
+    - { template_name: "R4_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 5,  y: 4 } }
+    - { template_name: "R4_N2L",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 8,  y: 4 }, repeat: 5, spacing: 5 }
+    - { template_name: "R4_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 4 } }
+    - { template_name: "R4_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 4 } }
+    - { template_name: "R4_DFR",   cell_type: "sky130_fd_sc_hd__dfrtp_1",       origin_sites: { x: 37, y: 4 } }
+    - { template_name: "R4_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 57, y: 4 } }
+    - { template_name: "R4_C4R",   cell_type: "sky130_fd_sc_hd__decap_4",       origin_sites: { x: 62, y: 4 } }
+    # row 5: tap | 2 inverters, 4 NAND2s, 2 inverters | tap, tie | clock buffer, 4 NAND2s, inverter
+    - { template_name: "R5_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 5 } }
+    - { template_name: "R5_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 1,  y: 5 }, repeat: 2, spacing: 3 }
+    - { template_name: "R5_N2L",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 7,  y: 5 }, repeat: 4, spacing: 5 }
+    - { template_name: "R5_I2L2",  cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 27, y: 5 }, repeat: 2, spacing: 3 }
+    - { template_name: "R5_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 5 } }
+    - { template_name: "R5_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 5 } }
+    - { template_name: "R5_CB",    cell_type: "sky130_fd_sc_hd__clkbuf_4",      origin_sites: { x: 37, y: 5 } }
+    - { template_name: "R5_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 43, y: 5 }, repeat: 4, spacing: 5 }
+    - { template_name: "R5_I2R",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 63, y: 5 } }
+    # row 6: tap | decap, inverter, 5 NAND2s | tap, tie | flip-flop, NAND2, buffer
+    - { template_name: "R6_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 6 } }
+    - { template_name: "R6_C4L",   cell_type: "sky130_fd_sc_hd__decap_4",       origin_sites: { x: 1,  y: 6 } }
+    - { template_name: "R6_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 5,  y: 6 } }
+    - { template_name: "R6_N2L",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 8,  y: 6 }, repeat: 5, spacing: 5 }
+    - { template_name: "R6_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 6 } }
+    - { template_name: "R6_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 6 } }
+    - { template_name: "R6_DFR",   cell_type: "sky130_fd_sc_hd__dfrtp_1",       origin_sites: { x: 37, y: 6 } }
+    - { template_name: "R6_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 57, y: 6 } }
+    - { template_name: "R6_B2R",   cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 62, y: 6 } }
+    # row 7: tap | decap, inverter, NAND2, flip-flop | tap, tie | 5 NAND2s, decap
+    - { template_name: "R7_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 7 } }
+    - { template_name: "R7_C4L",   cell_type: "sky130_fd_sc_hd__decap_4",       origin_sites: { x: 1,  y: 7 } }
+    - { template_name: "R7_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 5,  y: 7 } }
+    - { template_name: "R7_N2L",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 8,  y: 7 } }
+    - { template_name: "R7_DFL",   cell_type: "sky130_fd_sc_hd__dfrtp_1",       origin_sites: { x: 13, y: 7 } }
+    - { template_name: "R7_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 7 } }
+    - { template_name: "R7_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 7 } }
+    - { template_name: "R7_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 37, y: 7 }, repeat: 5, spacing: 5 }
+    - { template_name: "R7_C4R",   cell_type: "sky130_fd_sc_hd__decap_4",       origin_sites: { x: 62, y: 7 } }
+    # row 8: tap | buffer, inverter, 5 NAND2s | tap, tie | flip-flop, NAND2, decap
+    - { template_name: "R8_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 8 } }
+    - { template_name: "R8_B2L",   cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 1,  y: 8 } }
+    - { template_name: "R8_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 5,  y: 8 } }
+    - { template_name: "R8_N2L",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 8,  y: 8 }, repeat: 5, spacing: 5 }
+    - { template_name: "R8_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 8 } }
+    - { template_name: "R8_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 8 } }
+    - { template_name: "R8_DFR",   cell_type: "sky130_fd_sc_hd__dfrtp_1",       origin_sites: { x: 37, y: 8 } }
+    - { template_name: "R8_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 57, y: 8 } }
+    - { template_name: "R8_C4R",   cell_type: "sky130_fd_sc_hd__decap_4",       origin_sites: { x: 62, y: 8 } }
+    # row 9: tap | 4 inverters, flip-flop | tap, tie | 5 NAND2s, decap
+    - { template_name: "R9_T0",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 9 } }
+    - { template_name: "R9_I2L",   cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 1,  y: 9 }, repeat: 4, spacing: 3 }
+    - { template_name: "R9_DFL",   cell_type: "sky130_fd_sc_hd__dfrtp_1",       origin_sites: { x: 13, y: 9 } }
+    - { template_name: "R9_T1",    cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 9 } }
+    - { template_name: "R9_CB1R",  cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 9 } }
+    - { template_name: "R9_N2R",   cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 37, y: 9 }, repeat: 5, spacing: 5 }
+    - { template_name: "R9_C4R",   cell_type: "sky130_fd_sc_hd__decap_4",       origin_sites: { x: 62, y: 9 } }
+    # row 10: tap | decap, inverter, 5 NAND2s | tap, tie | flip-flop, NAND2, buffer
+    - { template_name: "R10_T0",   cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 0,  y: 10 } }
+    - { template_name: "R10_C4L",  cell_type: "sky130_fd_sc_hd__decap_4",       origin_sites: { x: 1,  y: 10 } }
+    - { template_name: "R10_I2L",  cell_type: "sky130_fd_sc_hd__inv_2",         origin_sites: { x: 5,  y: 10 } }
+    - { template_name: "R10_N2L",  cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 8,  y: 10 }, repeat: 5, spacing: 5 }
+    - { template_name: "R10_T1",   cell_type: "sky130_fd_sc_hd__tapvpwrvgnd_1", origin_sites: { x: 33, y: 10 } }
+    - { template_name: "R10_CB1R", cell_type: "sky130_fd_sc_hd__conb_1",        origin_sites: { x: 34, y: 10 } }
+    - { template_name: "R10_DFR",  cell_type: "sky130_fd_sc_hd__dfrtp_1",       origin_sites: { x: 37, y: 10 } }
+    - { template_name: "R10_N2R",  cell_type: "sky130_fd_sc_hd__nand2_2",       origin_sites: { x: 57, y: 10 } }
+    - { template_name: "R10_B2R",  cell_type: "sky130_fd_sc_hd__buf_2",         origin_sites: { x: 62, y: 10 } }

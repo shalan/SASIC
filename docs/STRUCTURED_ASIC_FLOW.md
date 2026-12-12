@@ -34,7 +34,7 @@ A Structured ASIC uses a **pre-defined fabric** of standard cells with fixed pla
 
 ### SASIC Architecture
 
-A fabric is one tile repeated in a grid. Both tiles in `fabric/` are 66 sites wide and 11 rows tall
+A fabric is one tile repeated in a grid. The tiles in `fabric/` are 66 sites wide and 11 rows tall
 (30.36 × 29.92 µm) on the SKY130 HD site (0.46 × 2.72 µm), and a fabric is 32 × 32 of them unless another
 size is asked for.
 
@@ -111,8 +111,8 @@ buffers that pad hold paths and the tie-offs all use cells the design left free.
 
 ### 1.1 Understanding the Fabric YAML
 
-A fabric is described by one file, `fabric/nand2_11x66.yaml` or `fabric/fabric_11x66.yaml`, which gives one
-tile. `sasic` reads everything it knows about the fabric from it.
+A fabric is described by one file, `fabric/nand2_11x66.yaml`, `fabric/nand2b_11x66.yaml` or
+`fabric/fabric_11x66.yaml`, which gives one tile. `sasic` reads everything it knows about the fabric from it.
 
 #### Technology and size
 
@@ -187,11 +187,11 @@ tile_definition:
 - Every row has a well tap at site 0 and at site 33, and is filled from edge to edge: sites no logic cell
   takes hold a decap. `sasic check` names any cell that leaves the tile, any two that overlap and any site
   left empty.
-- A tile of `nand2_11x66` has 145 cells, 109 of them for logic; a tile of `fabric_11x66` has 155, 119 for
-  logic.
+- A tile of `nand2_11x66` has 145 cells, 109 of them for logic; a tile of `nand2b_11x66` has 153, 119 for
+  logic; a tile of `fabric_11x66` has 155, 119 for logic.
 - Rows alternate N and FS over the whole fabric, not inside the tile (section 1.3).
 
-`docs/tile_nand2_11x66.png` and `docs/tile_11x66.png` show the two tiles; `tools/draw-tile.py` draws them
+`docs/tile_nand2_11x66.png`, `docs/tile_nand2b_11x66.png` and `docs/tile_11x66.png` show the tiles; `tools/draw-tile.py` draws them
 (it needs matplotlib).
 
 ### 1.2 Modifying the Fabric (Advanced)
@@ -206,9 +206,10 @@ To change a tile, or to make a new one:
    mapped to it fail the capacity check.
 3. **Give every new cell type its `pins`**, and a `tie_off` where low is not the level it leaks least at.
 4. **Keep enough tie cells.** `sasic def --tie` holds every open input from a tie cell of its own tile, 32
-   inputs an output: a tile with nothing placed on it has to be able to tie itself off. Both tiles have eleven,
+   inputs an output: a tile with nothing placed on it has to be able to tie itself off. The tiles have eleven,
    one a row.
 5. **Synthesize and place the designs again.** A placement names fabric cells, so it is of one tile file.
+6. **See what the designs make of the mix** with `tools/tile_mix.py` (section 1.5).
 
 ### 1.3 Generating Fabric Files
 
@@ -325,6 +326,83 @@ nothing on the grid's metal.
 tiles, each with its clock tree, repair and ties, go through OpenROAD's global and detailed routing with no
 violations. The timing figures of section 4 do not change with the grid: they are taken before routing, from
 the placement.
+
+### 1.5 The Mix of Cells
+
+A design fits a fabric that has enough cells of every type it uses, so the type it runs out of first sets the
+number of tiles it needs, and what is left of the other types is area nobody uses. `tools/tile_mix.py` gives
+that number for every synthesized design and every tile it is given:
+
+```bash
+./tools/synthesize_all.sh nand2_11x66 && ./tools/synthesize_all.sh nand2b_11x66 && ./tools/synthesize_all.sh fabric_11x66
+python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml fabric/fabric_11x66.yaml --live
+```
+
+```
+design                                     nand2_11x66                      nand2b_11x66                      fabric_11x66
+                        tiles       runs out of   used    tiles       runs out of   used    tiles       runs out of   used
+6502                     35.8     inv_2+nand2_2    78%     32.5     nand2_2+inv_2    81%     35.8           dfbbp_1    70%
+aes_128                1404.8           nand2_2    76%   1382.2           nand2_2    73%   1458.1           nand3_2    75%
+arith                    12.0             buf_2    35%      8.6             buf_2    47%      6.7             buf_2    54%
+frv32_soc               726.5           dfbbp_1    84%    645.8           dfrtp_1    84%   1453.0           dfbbp_1    40%
+soc                     859.4           nand2_2    93%    803.3           nand2_2    89%   1593.8           dfbbp_1    48%
+tt_bit_serial_cpu        17.7           nand2_2    92%     16.4           nand2_2    88%     27.8           dfbbp_1    54%
+tt_kianv_rv32ima        404.3     inv_2+nand2_2    89%    383.4           nand2_2    86%    618.8           dfbbp_1    53%
+tt_sha256               384.3     inv_2+nand2_2    80%    338.8           nand2_2    80%    407.8           nand3_2    66%
+tt_spi_pwm               20.5     nand2_2+inv_2    93%     18.1     inv_2+nand2_2    94%     36.5           dfbbp_1    47%
+tt_tiny_nn              167.2     inv_2+nand2_2    74%    151.9           nand2_2    76%    147.2            nor2_2    78%
+tt_uart_rv32i           226.6     inv_2+nand2_2    95%    205.8     inv_2+nand2_2    94%    444.5           dfbbp_1    42%
+tt_warp                 107.6     inv_2+nand2_2    72%     96.3     inv_2+nand2_2    75%    108.6            nor2_2    66%
+uart_to_spi_bridge       26.0     inv_2+nand2_2    88%     22.4     inv_2+nand2_2    90%     41.0           dfbbp_1    48%
+vga_glyph_demo           28.9     inv_2+nand2_2    69%     26.3           nand2_2    70%     27.7           nand3_2    64%
+z80                     142.9     inv_2+nand2_2    63%    133.7     inv_2+nand2_2    67%    160.3            nor2_2    50%
+
+tiles needed relative to nand2_11x66, geometric mean over 15 designs, cells that drive nothing left out: nand2_11x66 1.00, nand2b_11x66 0.90, fabric_11x66 1.25
+```
+
+The tiles are a fraction: 35.8 is a fabric of 36 tiles or more. The count is with the tile's stand-ins, as
+`sasic place` uses them (section 4.3): `inv_2+nand2_2` says that the two types together run out, every
+inverter and every NAND gate of that many tiles in use, some NAND gates as inverters. *used* is the design's
+cell area against the logic area of those tiles.
+
+**`--live`** leaves out the cells whose outputs go nowhere. Synthesis leaves buffers like that: `insbuf` puts a
+buffer on a connection between two named wires whether or not anything reads the second, 268 of the 335
+buffers of `tt_spi_pwm` on `nand2_11x66` and 4,422 of the 4,523 of `aes_128`. `sasic place` gives each a cell
+all the same, so without the option a tile with few buffers is short of them first: as synthesized, five of
+the 15 designs run out of buffers on `nand2_11x66`, and `nand2b_11x66`, with seven a tile for five, needs 0.77
+of its tiles. 0.90 is the figure that does not rest on them.
+
+**What the designs want**, in the 15 of `designs/src`:
+
+- *Inverters and NAND gates together.* With a NAND gate standing in for an inverter the two are one pool, and
+  ten of the 15 designs run out of that pool on `nand2_11x66`, using 63 to 95 % of the logic area.
+- *Flip-flops without a set.* Of 24,586 flip-flops, 23,843 have neither an asynchronous set nor a reset, 655
+  have a reset, 88 a set, and none has both. `dfbbp_1` has both and two outputs in 26 sites; `dfrtp_1` has a
+  reset in 20, and synthesis makes the 88 from it with two inverters each (section 3.5).
+- *Flip-flops more than gate types.* `fabric_11x66` needs less cell area than `nand2_11x66` (its NOR2 and NAND3
+  gates save about 8 %) and a quarter more tiles: with four flip-flops a tile, eight of the 15 designs run
+  out of those first, at 40 to 70 % of the logic area.
+
+**`nand2b_11x66`** is the NAND2 tile with `dfrtp_1` for `dfbbp_1`, and the sites that frees given to one more
+flip-flop, one more NAND gate, six more inverters and two more buffers: 618 sites of logic for 615. It
+needs 0.90 of the tiles, 0.72 (`arith`) to 0.98 (`aes_128`). What it gives up is the flip-flop with both a set
+and a reset, which no design here has, and the inverted output, which the netlists for the other two tiles
+read on 3,690 of their 49,172 flip-flops; here an inverter makes it, and the counts above include those.
+
+**`--search`** looks for a better mix of the first tile's own cell types in the sites its logic cells take now,
+by moving one or two cells at a time between types while the geometric mean falls. On `nand2_11x66` with
+`--live` it finds nothing better than the tile as it is: the gain of `nand2b_11x66` is the smaller flip-flop,
+not the proportions. On `nand2b_11x66` it finds 69 NAND2, 23 inverters, 11 buffers and 8 flip-flops, 0.97 of
+its tiles, which is within what a different set of designs would change. It counts the buffers the designs
+come with; repair and hold padding take theirs from what is left, and the search knows nothing of rows: the
+mix it gives still has to be laid out with a tap at sites 0 and 33 and a tie cell in every row.
+
+**What the count leaves out.** Routing and timing, so it is a lower bound on the fabric. The Z80 has cells for
+12 × 12 tiles of `nand2b_11x66`; OpenROAD's global router fails on 13 × 13, with 86 % of the routing resources
+in use, and on 15 × 15, with 77 %, and completes on 16 × 16 with 67 %, where it also completes for
+`nand2_11x66` with 66 %. For that design the wires set the size of the fabric and the tile's mix does not
+show. The 6502 is the other case: it routes on 6 × 6 tiles of `nand2b_11x66`, nine tenths full, with 47 % of
+the routing resources in use (section 5.3).
 
 ---
 
@@ -475,7 +553,7 @@ endmodule
 #### Do's ✅
 
 - **Use behavioral arithmetic**: `+`, `-`, `*` operators map well to fabric cells
-- **Use explicit flip-flops**: The fabric has DFBBP cells with set/reset
+- **Use explicit flip-flops**: `nand2_11x66` and `fabric_11x66` have DFBBP cells with set and reset; `nand2b_11x66` has DFRTP cells, with a reset (section 3.5)
 - **Keep utilization < 70%**: Target 50-70% for good routability
 - **Pipeline long paths**: Break combinational chains with registers
 - **Use clock and reset**: All flip-flops should use `clk` and `rst_n`
@@ -673,7 +751,13 @@ The cells a design can be mapped to are the ones in the fabric's Liberty file: `
 `dfbbp_1` for `nand2_11x66`, and `nor2_2` and `nand3_2` as well for `fabric_11x66`. ABC builds everything,
 adders included, from those gates.
 
-`tech/techmap_2.v` holds rules that map adders onto half-adder cells (`ha_2`) and an OR gate. Neither tile in
+`nand2b_11x66` has `dfrtp_1` for its flip-flop: an asynchronous reset, no set and no inverted output. Yosys
+maps a flip-flop with a reset or with neither straight onto it (`RESET_B` tied high for the second), and one
+with an asynchronous set onto a `dfrtp_1` between two inverters: it stores the inverse and resets to 0. A
+flip-flop with both a set and a reset cannot be made of it, and synthesis stops with *"dffs with async set
+and reset are not supported"*; such a design belongs on one of the other tiles.
+
+`tech/techmap_2.v` holds rules that map adders onto half-adder cells (`ha_2`) and an OR gate. No tile in
 `fabric/` has those cells, and with the present script no rule of the file fires: arithmetic is already in
 gates when the file is read. A mapped netlist has none of its cells. The file is kept for a tile that has
 half adders.
@@ -1129,9 +1213,9 @@ design's own cells that the netlist leaves open.
 
 **The level.** `lo`, unless the cell type's `tie_off` says `hi`. The tile files give the level each cell leaks
 least at when hot: inputs low for `nand2`, `nand3`, `inv` and `and2`, high for `nor2`, `buf_2` and `clkbuf_4`;
-an unused flip-flop is held in reset (`RESET_B` low, `SET_B` high) with its clock and data low.
+an unused flip-flop is held in reset (`RESET_B` low, and `SET_B` high where it has one) with its clock and data low.
 
-**The tie cells.** The cell types with a `hi` or a `lo` pin (`conb_1`, eleven a tile in both tiles). No tie
+**The tie cells.** The cell types with a `hi` or a `lo` pin (`conb_1`, eleven a tile in every tile). No tie
 wire leaves its tile. Within a tile each input goes to the nearest tie output with room, 32 inputs an output,
 so each tie cell collects the inputs around it. An output nothing uses yet is taken before one the design
 already uses for a constant of its own; that net then takes the spare inputs at its end.
@@ -1144,7 +1228,7 @@ drives. The 6502 has 354 such loads and `arith` 66; afterwards no tie net of eit
 has more than 32 loads. The logic is the same; which tie cell holds an input is not what the netlist says.
 
 **When it cannot be done.** A tile whose tie cells cannot hold its open inputs is an error and no DEF is
-written. Both tiles in `fabric/` have enough for a tile with nothing placed on it.
+written. The tiles in `fabric/` have enough for a tile with nothing placed on it.
 
 **Measured.** In the same analysis, the inputs OpenROAD reports as unconnected go from 13,378 to 0 for the 6502
 and from 56,499 to 0 for the Z80, and the timing figures do not change.
@@ -1266,13 +1350,21 @@ power rings:
 | arith | `fabric_11x66` | 10 × 10 | 13.81 | 0.58 | 0 | 0 |
 | 6502 | `nand2_11x66` | 10 × 10 | 13.24 | 0.66 | 0 | not run |
 | 6502, 253 inverters on stand-ins | `nand2_11x66` | 7 × 7 | 13.07 | 0.66 | 0 | not run |
+| 6502, 93 inverters on stand-ins | `nand2b_11x66` | 6 × 6 | 13.36 | 0.52 | 0 | not run |
 | z80 | `nand2_11x66` | 20 × 20 | 6.46 | 0.66 | not finished | not run |
+| z80 | `nand2_11x66` | 16 × 16 | 6.87 | 0.66 | not run | not run |
+| z80 | `nand2b_11x66` | 16 × 16 | 6.26 | 0.52 | not run | not run |
 
-The Z80's global route completes with no congestion (1,194.7 mm of wire, 44 % of the routing resources); its
-detailed routing, one thread in an emulated container, had not finished after more than an hour when this was
-written.
+The Z80's global route completes with no congestion on 20 × 20 tiles (1,194.7 mm of wire, 44 % of the routing
+resources) and on 16 × 16 tiles of either NAND2 tile (1,101.7 mm and 66 % on `nand2_11x66`, 1,125.3 mm and 67 %
+on `nand2b_11x66`). On 15 × 15 and 13 × 13 tiles of `nand2b_11x66` it fails for congestion, with 77 % and 86 %
+of the resources in use, though the cells fit 12 × 12. Its detailed routing on 20 × 20, one thread in an
+emulated container, had not finished after more than five hours when this was written, and was not started
+on 16 × 16.
 
-On 7 × 7 tiles, half the area of 10 × 10, the 6502's global route is 155.8 mm of wire against 203.6 mm.
+On 7 × 7 tiles, half the area of 10 × 10, the 6502's global route is 155.8 mm of wire against 203.6 mm; on
+6 × 6 tiles of `nand2b_11x66` it is 137.8 mm, with 47 % of the routing resources in use. The hold slack is
+lower on `nand2b_11x66` because its flip-flop is another cell.
 
 None has a slew or a capacitance violation, and OpenROAD finds no unconnected input in any of them. The
 timing is from placement-based wire estimates, before routing; the KLayout run is the metal and via rules
@@ -1630,19 +1722,19 @@ sasic def  fabric/nand2_11x66.yaml $N output/your_design.place.json --clock outp
 
 ### Fabric Specifications
 
-| Parameter | `nand2_11x66` | `fabric_11x66` |
-|-----------|---------------|----------------|
-| Technology | SkyWater 130 nm, `sky130_fd_sc_hd` | the same |
-| Site | 0.46 × 2.72 µm | the same |
-| Tile | 66 sites × 11 rows, 30.36 × 29.92 µm | the same |
-| Default fabric | 32 × 32 tiles | the same |
-| Die of the default fabric | 980.72 × 968.32 µm | the same |
-| Die of a 10 × 10 fabric | 312.80 × 310.08 µm (318.32 × 315.52 µm with power rings) | the same |
-| Cells a tile | 145, 109 of them for logic | 155, 119 of them for logic |
-| Cells in the default fabric | 148,480 | 158,720 |
-| Pins | 122: 40 groups of `in`, `out`, `oeb`, plus `clk` and `rst_n` | the same |
-| Pin layers | met2 on the top and bottom edges, met3 on the sides | the same |
-| Power grid | met1 rails, met4 and met5 straps, optional rings on met4 and met5 | the same |
+| Parameter | `nand2_11x66` | `nand2b_11x66` | `fabric_11x66` |
+|-----------|---------------|----------------|----------------|
+| Technology | SkyWater 130 nm, `sky130_fd_sc_hd` | the same | the same |
+| Site | 0.46 × 2.72 µm | the same | the same |
+| Tile | 66 sites × 11 rows, 30.36 × 29.92 µm | the same | the same |
+| Default fabric | 32 × 32 tiles | the same | the same |
+| Die of the default fabric | 980.72 × 968.32 µm | the same | the same |
+| Die of a 10 × 10 fabric | 312.80 × 310.08 µm (318.32 × 315.52 µm with power rings) | the same | the same |
+| Cells a tile | 145, 109 of them for logic | 153, 119 of them for logic | 155, 119 of them for logic |
+| Cells in the default fabric | 148,480 | 156,672 | 158,720 |
+| Pins | 122: 40 groups of `in`, `out`, `oeb`, plus `clk` and `rst_n` | the same | the same |
+| Pin layers | met2 on the top and bottom edges, met3 on the sides | the same | the same |
+| Power grid | met1 rails, met4 and met5 straps, optional rings on met4 and met5 | the same | the same |
 
 ---
 

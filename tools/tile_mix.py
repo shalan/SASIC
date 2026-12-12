@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """How well does a tile's mix of cells suit the designs?
 
-    python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/fabric_11x66.yaml
-    python3 tools/tile_mix.py fabric/nand2_11x66.yaml --search
+    python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml
+    python3 tools/tile_mix.py fabric/nand2b_11x66.yaml --search
 
 For every design synthesized for a tile (designs/synth/<design>_<tile>_mapped.json, as tools/synthesize_all.sh
 writes them) it gives the tiles the design needs, the cell type that sets that number, and how much of those

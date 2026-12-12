@@ -7,6 +7,7 @@ from sasic.tile import TileError, load_tile
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAND2 = os.path.join(HERE, "..", "fabric", "nand2_11x66.yaml")
 MIXED = os.path.join(HERE, "..", "fabric", "fabric_11x66.yaml")
+NAND2B = os.path.join(HERE, "..", "fabric", "nand2b_11x66.yaml")
 P = "sky130_fd_sc_hd__"
 
 # a tile of two rows of eight sites: a tap, a three-site gate, a repeated two-site gate
@@ -64,6 +65,27 @@ class TileTest(unittest.TestCase):
         self.assertEqual([c[P + n] for n in ("nand2_2", "nor2_2", "nand3_2", "inv_2", "buf_2", "dfbbp_1")],
                          [51, 21, 10, 13, 9, 4])
 
+    def test_the_rebalanced_nand2_tile(self):
+        t = load_tile(NAND2B)
+        self.assertEqual((t.name, t.width, t.height, t.cols, t.rows), ("nand2b_11x66", 66, 11, 32, 32))
+        self.assertEqual(t.problems(), [])
+        c = t.count()
+        self.assertEqual([c[P + n] for n in ("nand2_2", "inv_2", "buf_2", "dfrtp_1", "conb_1")], [67, 25, 7, 9, 11])
+        self.assertEqual([c[P + n] for n in ("clkbuf_4", "and2_1", "tapvpwrvgnd_1", "decap_4")], [2, 1, 22, 9])
+        self.assertEqual(len(t.slots), 153)
+        ct = t.celltypes
+        self.assertNotIn(P + "dfbbp_1", ct)
+        # the flip-flop has a reset and no set, and one left unused is held in reset
+        self.assertEqual(ct[P + "dfrtp_1"].inputs, {"CLK": "lo", "D": "lo", "RESET_B": "lo"})
+        self.assertEqual((ct[P + "dfrtp_1"].outputs, ct[P + "dfrtp_1"].max_fanout, ct[P + "dfrtp_1"].width), (("Q",), 8, 20))
+        self.assertEqual(ct[P + "nand2_2"].stands_in, {P + "inv_2": {"A": "A", "B": "hi", "Y": "Y"}})
+        self.assertEqual(t.buffer, ct[P + "buf_2"])
+        # the same power grid and clock cells as the other tiles, and every row has an inverter or a flip-flop
+        self.assertEqual(t.power, load_tile(NAND2).power)
+        self.assertEqual({ct[s.type].role for s in t.slots if s.type == P + "clkbuf_4"}, {"clock"})
+        for y in range(11):
+            self.assertTrue({P + "nand2_2"} < {s.type for s in t.slots if s.y == y}, y)
+
     def test_pins_tie_levels_and_the_buffer(self):
         for path in (NAND2, MIXED):
             t = load_tile(path)
@@ -108,7 +130,7 @@ class TileTest(unittest.TestCase):
         self.assertEqual((t.buffer.name, t.buffer.inputs, t.buffer.max_fanout), ("g2", {"A": "hi"}, 4))
 
     def test_every_row_has_a_tap_at_sites_0_and_33(self):
-        for path in (NAND2, MIXED):
+        for path in (NAND2, MIXED, NAND2B):
             t = load_tile(path)
             taps = {(s.x, s.y) for s in t.slots if s.type == P + "tapvpwrvgnd_1"}
             self.assertEqual(taps, {(x, y) for x in (0, 33) for y in range(t.height)})

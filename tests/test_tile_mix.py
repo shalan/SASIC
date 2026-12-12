@@ -7,7 +7,7 @@ from sasic.netlist import Netlist
 from sasic.standin import offers
 from sasic.tile import load_tile
 
-from test_tile import MIXED, NAND2, P
+from test_tile import MIXED, NAND2, NAND2B, P
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("tile_mix", os.path.join(HERE, "..", "tools", "tile_mix.py"))
@@ -36,6 +36,8 @@ class TilesNeededTest(unittest.TestCase):
         t = load_tile(NAND2)
         self.assertEqual(tile_mix.supply(t), {NAND: 66, INV: 19, BUF: 5, FF: 8})       # no tie cells
         self.assertEqual(tile_mix.sites(t, tile_mix.supply(t)), 615)
+        b = load_tile(NAND2B)
+        self.assertEqual(tile_mix.sites(b, tile_mix.supply(b)), 618)
         self.assertEqual(tile_mix.sites(load_tile(MIXED), tile_mix.supply(load_tile(MIXED))), 619)
         # 933 inverters and 2096 NAND gates: 3029 cells on the 85 a tile has of the two
         n, why = tile_mix.tiles_needed({INV: 933, NAND: 2096, FF: 143}, tile_mix.supply(t), offers(t))

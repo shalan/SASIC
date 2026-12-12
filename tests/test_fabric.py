@@ -4,7 +4,7 @@ import unittest
 from sasic.fabric import build_fabric
 from sasic.tile import TileError, load_tile
 
-from test_tile import MIXED, NAND2, SMALL, write
+from test_tile import MIXED, NAND2, NAND2B, SMALL, write
 
 P = "sky130_fd_sc_hd__"
 
@@ -63,7 +63,7 @@ class FabricTest(unittest.TestCase):
         self.assertEqual((f.cells["T2Y1__A_P_1"].llx, f.cells["T2Y1__A_P_1"].lly), (10 * 500 + (2 * 8 + 6) * 500, 2 * 2000 + 2 * 2000))
 
     def test_cells_tile_the_fabric_without_gaps_or_overlaps(self):
-        for path in (NAND2, MIXED):
+        for path in (NAND2, MIXED, NAND2B):
             f = build_fabric(load_tile(path), 3, 2)
             by_row = {}
             for c in f.cells.values():
