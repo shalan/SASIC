@@ -5,11 +5,14 @@ import sys
 import tempfile
 import unittest
 
-from sasic.defout import fabric_def
+from sasic.defout import fabric_def, placed_def
 from sasic.fabric import build_fabric
+from sasic.netlist import Netlist, load_netlist
 from sasic.pins import plan
+from sasic.place import PlacementError, constructive, read_placement, wirelength
 from sasic.tile import load_tile
 
+from test_netlist import P, random_design
 from test_tile import NAND2, SMALL, write
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -45,6 +48,52 @@ class DefTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^- \S+ \+ NET ", text, re.M)), 122)
         self.assertEqual(lines[-2:], ["END PINS", "END DESIGN"])
 
+    def test_the_def_of_a_placed_design(self):
+        f = build_fabric(load_tile(NAND2), 3, 3)
+        pins = plan(f.die_w, f.die_h)
+        n = load_netlist(random_design(40, flops=3))
+        pl = constructive(f, pins, n)
+        text = placed_def(f, pins, n, pl)
+        lines = text.splitlines()
+        self.assertEqual(lines[3], "DESIGN sasic_top ;")
+        # the fabric as it was, with the design's names on the cells it uses
+        bare = fabric_def(f, pins).splitlines()
+        self.assertEqual(lines[:3] + lines[4:len(bare) - 1], bare[:3] + [
+            re.sub(r"^- (\S+) ", lambda m: f"- {slot_inst.get(m.group(1), m.group(1))} ", line)
+            for slot_inst in [{slot: inst for inst, slot in pl.items()}] for line in bare[4:-1]])
+        c = f.cells[pl["$g$40"]]
+        self.assertIn(f"- $g$40 {P}dfbbp_1 + FIXED ( {c.llx} {c.lly} ) {c.orient} ;", lines)
+        # the design's nets, then one for every pin it has no port for
+        nets = lines[lines.index(f"NETS {len(n.nets) + 122 - len(n.ports)} ;") + 1:-2]
+        self.assertEqual(lines[-2:], ["END NETS", "END DESIGN"])
+        self.assertEqual(nets[0], "- clk ( PIN clk ) ( $g$40 CLK ) ( $g$41 CLK ) ( $g$42 CLK ) ;")
+        self.assertIn("- in_39 ( PIN in_39 ) ;", nets)
+        self.assertNotIn("- in_0 ( PIN in_0 ) ;", nets)
+        terms = sum(len(t) for t in n.nets.values())
+        self.assertEqual(sum(line.count("( ") for line in nets), terms + 122 - len(n.ports))
+
+    def test_names_def_would_read_as_something_else(self):
+        f = build_fabric(load_tile(NAND2), 3, 3)
+        pins = plan(f.die_w, f.die_h)
+        n = Netlist("d", "d.json", {"g[1].u/v": P + "inv_2", "$flat\\A.x": P + "inv_2"}, {"in_0": "INPUT"},
+                    {"in_0": [(None, "in_0"), ("g[1].u/v", "A")], "bus[3]": [("g[1].u/v", "Y"), ("$flat\\A.x", "A")],
+                     "g[1].w": [("$flat\\A.x", "Y")]})
+        lines = placed_def(f, pins, n, constructive(f, pins, n)).splitlines()
+        self.assertIn("- in_0 ( PIN in_0 ) ( g\\[1\\].u\\/v A ) ;", lines)
+        self.assertIn("- bus[3] ( g\\[1\\].u\\/v Y ) ( $flat\\A.x A ) ;", lines)
+        self.assertIn("- g\\[1\\].w ( $flat\\A.x Y ) ;", lines)
+        self.assertEqual(sum(l.startswith("- g\\[1\\].u\\/v sky130") for l in lines), 1)
+
+    def test_names_that_clash_with_the_fabrics(self):
+        f = build_fabric(load_tile(NAND2), 3, 3)
+        pins = plan(f.die_w, f.die_h)
+        n = Netlist("d", "d.json", {"T0Y0__R0_N2L_0": P + "inv_2"}, {}, {})
+        with self.assertRaisesRegex(PlacementError, "^d has a cell named T0Y0__R0_N2L_0, which is also a cell of the"):
+            placed_def(f, pins, n, constructive(f, pins, n))
+        n = Netlist("d", "d.json", {"u": P + "inv_2"}, {}, {"in_7": [("u", "Y")]})
+        with self.assertRaisesRegex(PlacementError, "^d has a net named in_7 that is not on its port in_7, and the"):
+            placed_def(f, pins, n, constructive(f, pins, n))
+
 
 class CliTest(unittest.TestCase):
     def test_check(self):
@@ -72,6 +121,75 @@ class CliTest(unittest.TestCase):
                                  "-o", out_def)
             self.assertEqual((rc, err), (0, ""))
             self.assertTrue(out.startswith("tiny: 3 x 2 tiles, die 52.000 x 88.000 um, 42 cells "))
+
+    def test_place_then_def(self):
+        design = random_design(60, flops=5)
+        with tempfile.TemporaryDirectory() as d:
+            placement, out_def = os.path.join(d, "p.json"), os.path.join(d, "p.def")
+            size = ("--cols", "3", "--rows", "3")
+            rc, out, err = sasic("place", "fabric/nand2_11x66.yaml", design, *size, "--effort", "100", "-o", placement)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"^sasic_top on nand2_11x66_3x3: 69 cells placed, wirelength \d+\.\d\d mm "
+                                  r"\(\d+\.\d\d mm before annealing\), 6900 moves, \d+\.\d s -> " + re.escape(placement))
+            tile, n = load_tile(NAND2), load_netlist(design)
+            f, pl = read_placement(placement, tile, n)
+            pins = plan(f.die_w, f.die_h)
+            self.assertEqual(f"{wirelength(f, pins, n, pl) / 1e6:.2f}", re.search(r"wirelength (\S+) mm", out).group(1))
+            self.assertLess(wirelength(f, pins, n, pl), wirelength(f, pins, n, constructive(f, pins, n)))
+
+            # the same again is the same placement, another seed another one
+            again = os.path.join(d, "again.json")
+            for seed, same in (("1", True), ("2", False)):
+                sasic("place", "fabric/nand2_11x66.yaml", design, *size, "--effort", "100", "--seed", seed, "-o", again)
+                with open(placement) as a, open(again) as b:
+                    self.assertEqual(a.read() == b.read(), same)
+
+            rc, out, err = sasic("def", "fabric/nand2_11x66.yaml", design, placement, "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(out, f"sasic_top on nand2_11x66_3x3: 1305 cells, 69 of them the design's, "
+                                  f"{len(n.nets)} nets -> {out_def}\n")
+            with open(out_def) as fh:
+                self.assertEqual(fh.read(), placed_def(f, pins, n, pl))
+
+            # --effort 0 keeps the first placement, --seconds stops at the clock
+            rc, out, err = sasic("place", "fabric/nand2_11x66.yaml", design, *size, "--effort", "0", "-o", again)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(read_placement(again, tile, n)[1], constructive(f, pins, n))
+            rc, out, err = sasic("place", "fabric/nand2_11x66.yaml", design, *size, "--seconds", "0.2", "-o", again)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertIn(", 0.2 s of annealing, ", out)
+
+    def test_place_and_def_errors(self):
+        design = random_design(60, flops=5)
+        with tempfile.TemporaryDirectory() as d:
+            placement, out_def = os.path.join(d, "p.json"), os.path.join(d, "p.def")
+            tile = "fabric/nand2_11x66.yaml"
+            for args, message in (
+                (("place", tile, design, "--cols", "1", "--rows", "1", "-o", placement),
+                 r"sasic: sasic_top does not fit on nand2_11x66_1x1: it needs 20 \S+inv_2 \(the fabric has 19\)"),
+                (("place", tile, "nowhere.json", "-o", placement), "sasic: nowhere.json: No such file or directory"),
+                (("place", tile, tile, "-o", placement), f"sasic: {tile}: not JSON "),
+                (("place", tile, design, "--top", "cpu", "-o", placement), f"sasic: {design}: no module cpu, it has "),
+                (("place", tile, design, "--effort", "-1", "-o", placement), "sasic: --effort and --seconds cannot be"),
+            ):
+                rc, out, err = sasic(*args)
+                self.assertEqual((rc, out), (1, ""), args)
+                self.assertTrue(re.match(message, err) or err.startswith(message), err)
+                self.assertEqual(err.count("\n"), 1)
+                self.assertFalse(os.path.exists(placement))
+            sasic("place", tile, design, "--cols", "3", "--rows", "3", "--effort", "10", "-o", placement)
+            for args, message in (
+                (("def", "fabric/fabric_11x66.yaml", design, placement, "-o", out_def),
+                 f"sasic: {placement}: made for the tile nand2_11x66, not fabric_11x66\n"),
+                (("def", tile, random_design(20), placement, "-o", out_def),
+                 f"sasic: {placement}: not a placement of sasic_top on nand2_11x66_3x3: "),
+                (("def", tile, design, design, "-o", out_def),
+                 f"sasic: {design}: not a placement written by sasic place "),
+            ):
+                rc, out, err = sasic(*args)
+                self.assertEqual((rc, out), (1, ""), args)
+                self.assertTrue(err.startswith(message), err)
+                self.assertFalse(os.path.exists(out_def))
 
     def test_errors_exit_1_with_one_line_and_no_traceback(self):
         with tempfile.TemporaryDirectory() as d:

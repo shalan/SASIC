@@ -1,7 +1,7 @@
 # SASIC Tools
 
-Scripts for the Sky130 Structured ASIC flow: synthesis, placement, visualization and reporting. Fabrics
-themselves (cells, rows, pins) are built by the `sasic` command, see below.
+Scripts for the Sky130 Structured ASIC flow: synthesis, visualization and reporting. Fabrics (cells, rows,
+pins) are built and designs are placed on them by the `sasic` command, see below.
 
 ## Flow Overview
 
@@ -9,10 +9,7 @@ themselves (cells, rows, pins) are built by the `sasic` command, see below.
 fabric.yaml ─┬─► sasic fabric ──► fabric.def (rows, cells, pins)
              └─► draw-tile.py ──► tile.png
 
-design.v ────► synth.py ──► mapped.json ──► place.py ──► placement.yaml
-                                                │
-                                                ├──► visualize_placement.py
-                                                └──► placement.def
+design.v ────► synth.py ──► mapped.json ──► sasic place ──► placement.json ──► sasic def ──► placed.def
 ```
 
 ## Core Tools
@@ -71,31 +68,7 @@ Per-design flags (e.g., `--sv` for SystemVerilog) are configured via the `DESIGN
 
 ---
 
-### place.py — Cell Placement (Greedy + Simulated Annealing)
-
-Assigns synthesized netlist cells to pre-placed fabric cell positions, minimizing HPWL wirelength.
-
-```bash
-python3 tools/place.py \
-  --netlist designs/synth/arith_11x66_mapped.json \
-  --fabric-cells output/fabric_cells.yaml \
-  --fabric-yaml fabric/fabric_11x66.yaml \
-  --pins output/pins.yaml \
-  --out-yaml output/arith/placement.yaml
-```
-
-**Algorithm:** Greedy initial assignment (I/O-connected cells first, then by connectivity), refined by Simulated Annealing with cell-cell and cell-empty swaps.
-
-**Key flags:**
-| Flag | Description |
-|------|-------------|
-| `--fabric-yaml` | Fabric definition YAML (for cell type resolution) |
-| `--sa-iterations` | SA iterations (default: 10000) |
-| `--tile-radius` | Swap radius in tiles (default: 3) |
-
----
-
-### sasic — Fabric Generator
+### sasic — Fabrics and Placement
 
 Installed with the repository (`pip install -e .`); the code is in `sasic/`.
 
@@ -120,9 +93,40 @@ sasic fabric fabric/nand2_11x66.yaml --cols 10 --rows 10 -o output/f10.def
   met3 tracks; `in`, `out` and `oeb` of a group are two tracks apart. A die too small to give every pin its own
   track is refused.
 
-It replaces `gen_fabric_cells_by_tile.py`, `gen_pins_yaml.py`, `check_pin_tracks.py` and `check_pin_overlap.py`.
-`place.py`, `draw-fp.py` and `visualize_placement.py` still read the `fabric_cells.yaml` and `pins.yaml` files
-those scripts wrote, which nothing produces any more; they are due to be replaced.
+```bash
+sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json --cols 10 --rows 10 \
+  -o output/arith.place.json
+sasic def   fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+  -o output/arith.def
+```
+
+| Flag (`place`) | Description |
+|------|-------------|
+| `--cols`, `--rows`, `--margin-sites`, `--margin-rows` | The fabric, as for `fabric`; recorded in the placement, where `def` reads it |
+| `--top` | The design's module (default: the one Yosys marked as top) |
+| `--seed` | Seed of the annealer's random moves (default 1) |
+| `--effort` | Annealing moves per cell of the design (default 1000); 0 keeps the first placement |
+| `--seconds` | Anneal for this long instead; the result then depends on the machine |
+
+`place` reads the Yosys JSON netlist `synth.py` writes and puts every cell of the design on a free logic cell
+of the fabric of its own type:
+
+- **Fit.** Every port of the design has to be a fabric pin of the same direction, and the fabric needs as many
+  cells of each type as the design. Otherwise nothing is written and the message says what is short.
+- **Start.** Cells are taken breadth first from the pins inwards, each to the free fabric cell nearest what it
+  is already connected to.
+- **Annealing.** Moves and swaps inside a window of tiles that shrinks as fewer are accepted, on VPR's
+  temperature schedule. The cost is the half-perimeter wirelength of every net but the clock.
+- **Spreading.** No tile takes more of the design than half its logic cells (or 1.2 times the average).
+- **Repeatable.** The same netlist, fabric, seed and effort give the same placement again.
+
+`def` writes the fabric's DEF with the design's instance names on the cells it uses and a `NETS` section.
+Cells the design does not use keep their fabric names and are connected to nothing.
+
+`sasic` replaces `gen_fabric_cells_by_tile.py`, `gen_pins_yaml.py`, `check_pin_tracks.py`,
+`check_pin_overlap.py` and `place.py`. `visualize_placement.py` read `place.py`'s output and is gone with it;
+`sasic` draws no picture of a placement yet. `draw-fp.py` still reads the `pins.yaml` the old pin script
+wrote, which nothing produces any more.
 
 ---
 
@@ -142,18 +146,6 @@ Interactive viewer for pin placement with zoom/pan (mouse scroll, drag). Keyboar
 
 ```bash
 python3 tools/draw-fp.py output/pins.yaml -o docs/floorplan.png
-```
-
-### visualize_placement.py — Placement Visualization
-
-Shows placed cells on the fabric grid, color-coded by type.
-
-```bash
-python3 tools/visualize_placement.py \
-  --placement output/arith/placement.yaml \
-  --pins output/pins.yaml \
-  --fabric fabric/fabric_11x66.yaml \
-  --output docs/arith_placed.png
 ```
 
 ---
