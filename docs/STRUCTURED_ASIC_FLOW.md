@@ -399,9 +399,11 @@ mix it gives still has to be laid out with a tap at sites 0 and 33 and a tie cel
 
 **What the count leaves out.** Routing and timing, so it is a lower bound on the fabric. The Z80 has cells for
 12 × 12 tiles of `nand2b_11x66`; OpenROAD's global router fails on 13 × 13, with 86 % of the routing resources
-in use, and on 15 × 15, with 77 %, and completes on 16 × 16 with 67 %, where it also completes for
-`nand2_11x66` with 66 %. For that design the wires set the size of the fabric and the tile's mix does not
-show. The 6502 is the other case: it routes on 6 × 6 tiles of `nand2b_11x66`, nine tenths full, with 47 % of
+in use, and on 15 × 15, with 77 %. On 16 × 16 it fails or completes with the seed of the placement, at 67 to
+70 %, and it completes on 17 × 17 with 66 %; on `nand2_11x66` it completes on 16 × 16 with 64 %, on 4 to 10 %
+less wire. A global route that completes is not yet a layout: on 16 × 16 tiles the detailed route of
+`nand2_11x66` ends clean with one routing setting changed and that of `nand2b_11x66` does not (section 5.3).
+For that design the wires set the size of the fabric, and the tile with more cells gains it nothing. The 6502 is the other case: it routes on 6 × 6 tiles of `nand2b_11x66`, nine tenths full, with 46 % of
 the routing resources in use (section 5.3).
 
 ---
@@ -1121,17 +1123,18 @@ a buffer are the ones its cell type lists in the tile file (`pins: { A: input, X
 that is not a clock cell, or missing a cell the clock drives.
 
 **Measured.** Timing analysis in OpenROAD with the clock propagated through the tree, wire resistance and
-capacitance estimated from the placement, typical corner, on the placements `sasic place` makes by default:
+capacitance estimated from the placement, typical corner, on the placements of section 5.3 (`nand2_11x66` with
+power rings, the default seed and effort) with repair and ties in:
 
 | Design | Fabric | Flip-flops | `--fanout` | Buffers | Levels | Clock latency (ns) | Skew (ps) |
 |--------|--------|-----------:|-----------:|--------:|-------:|-------------------:|----------:|
-| arith  | 10 × 10 |  11 | 16 |  1 | 1 | 0.20        |   1 |
-| 6502   | 10 × 10 | 143 |  4 | 48 | 3 | 0.52 – 0.58 |  59 |
-| 6502   | 10 × 10 | 143 |  8 | 21 | 2 | 0.43 – 0.55 | 120 |
-| 6502   | 10 × 10 | 143 | 16 |  9 | 1 | 0.24 – 0.34 | 104 |
-| z80    | 20 × 20 | 160 |  4 | 63 | 3 | 0.54 – 0.90 | 359 |
-| z80    | 20 × 20 | 160 |  8 | 24 | 2 | 0.50 – 0.80 | 305 |
-| z80    | 20 × 20 | 160 | 16 | 10 | 1 | 0.34 – 0.59 | 246 |
+| arith  | 10 × 10 |  11 | 16 |  1 | 1 | 0.205         |   1 |
+| 6502   | 10 × 10 | 143 |  4 | 48 | 3 | 0.493 – 0.545 |  53 |
+| 6502   | 10 × 10 | 143 |  8 | 21 | 2 | 0.420 – 0.526 | 106 |
+| 6502   | 10 × 10 | 143 | 16 |  9 | 1 | 0.237 – 0.310 |  72 |
+| z80    | 20 × 20 | 160 |  4 | 63 | 3 | 0.563 – 0.947 | 384 |
+| z80    | 20 × 20 | 160 |  8 | 24 | 2 | 0.462 – 0.918 | 456 |
+| z80    | 20 × 20 | 160 | 16 | 10 | 1 | 0.324 – 0.533 | 209 |
 
 A fanout of 16 is the default: it uses the fewest buffers and gives the least latency, and its skew is close to
 the smaller fanouts' or below. Designs with many more flip-flops than these have not been measured.
@@ -1174,8 +1177,8 @@ The Z80's reset, 137 loads through nine buffers:
  "max_fanout": 16,
  "nets": {
   "rst_n": {
-   "rst_n": [[null, "rst_n"], ["T2Y5__R2_B2R", "A"], ["T3Y11__R2_B2R", "A"], "..."],
-   "rst_n_T2Y5__R2_B2R": [["T2Y5__R2_B2R", "X"], ["$flatten\\CPU.\\uc.$auto$ff.cc:337:slice$184610", "RESET_B"], "..."],
+   "rst_n": [[null, "rst_n"], ["T2Y6__R4_B2R", "A"], ["T5Y4__R4_B2R", "A"], "..."],
+   "rst_n_T2Y6__R4_B2R": [["T2Y6__R4_B2R", "X"], ["$flatten\\CPU.\\uc.$auto$ff.cc:337:slice$184574", "RESET_B"], "..."],
    "...": []
   }
  }
@@ -1188,14 +1191,15 @@ pieces that do not join exactly what the net joined, a buffer that is not a free
 driver or over the limit.
 
 **Measured.** OpenROAD timing analysis as in 4.8 (clock propagated, 20 ns clock, typical corner), the same
-placement and clock tree before and after `--repair`:
+placement, clock tree and ties before and after `--repair`:
 
 | Design | Fabric | Nets repeated | Buffers | Slew violations | Capacitance violations | Worst setup slack (ns) |
 |--------|--------|--------------:|--------:|----------------:|-----------------------:|-----------------------:|
-| 6502   | 10 × 10 | 19 |  40 |  26 → 0 | 1 → 0 | 12.92 → 13.24 |
-| z80    | 20 × 20 | 47 | 122 | 537 → 0 | 6 → 0 |  2.52 → 6.86 |
+| 6502   | 10 × 10 | 19 |  40 |   0 → 0 | 0 → 0 | 12.97 → 13.23 |
+| z80    | 20 × 20 | 47 | 122 | 446 → 0 | 6 → 0 |  2.60 → 6.60 |
 
-`arith` has no net over the limit but two constants.
+The 6502 has no violation to begin with on this placement: its widest nets stay within the library's limits,
+and the repair gains it a quarter of a nanosecond. `arith` has no net over the limit but two constants.
 
 ### 4.10 Tie-off
 
@@ -1231,11 +1235,11 @@ has more than 32 loads. The logic is the same; which tie cell holds an input is 
 **When it cannot be done.** A tile whose tie cells cannot hold its open inputs is an error and no DEF is
 written. The tiles in `fabric/` have enough for a tile with nothing placed on it.
 
-**Measured.** In the same analysis, the inputs OpenROAD reports as unconnected go from 13,378 to 0 for the 6502
-and from 56,499 to 0 for the Z80, and the timing figures do not change.
+**Measured.** In the same analysis, the inputs OpenROAD reports as unconnected go from 13,379 to 0 for the 6502
+and from 56,525 to 0 for the Z80, and the timing figures do not change.
 
 Holding the design's constants in their own tiles shortens the 6502's wires a little: OpenROAD's global route
-is 203.6 mm long, against 207.6 mm with each constant on one net, and timing is the same.
+is 203.5 mm long, against 207.3 mm with each constant on one net, and timing is the same.
 
 With clock tree, repair and ties together, the designs go through OpenROAD's global and detailed routing;
 section 5.3 has the figures.
@@ -1256,7 +1260,7 @@ sasic hold fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json ou
 ```
 
 ```
-sasic_top on nand2_11x66_10x10: 73 endpoints with hold slack under 0 ns, 73 padded with 73 of the 406 free buffers -> output/6502.hold.json
+sasic_top on nand2_11x66_10x10: 73 endpoints with hold slack under 0 ns, 73 padded with 73 of the 407 free buffers -> output/6502.hold.json
 ```
 
 `sasic def --hold output/6502.hold.json` then writes each padded endpoint behind its buffers. For a flip-flop
@@ -1286,9 +1290,9 @@ one no buffer is free for are named in a warning and left.
 `sasic hold --add output/6502.hold.json` with the new slacks puts more buffers on top of the ones the file has.
 
 **Measured.** At the typical corner none of the three designs fails hold (the 6502 has 0.66 ns to spare), so
-the 6502 was timed with 0.75 ns of extra hold uncertainty: 73 endpoints fail, the worst by 0.089 ns. One pass
+the 6502 was timed with 0.75 ns of extra hold uncertainty: 73 endpoints fail, the worst by 0.095 ns. One pass
 puts 73 buffers in front of them; timed again with the same uncertainty no endpoint fails (the worst has
-0.004 ns), and setup slack is 13.243 ns before and after. That margin is thin: a padding sized with
+0.003 ns), and setup slack is 13.230 ns before and after. That margin is thin: a padding sized with
 `--margin 0.05` would have used two buffers on the worst endpoints. The padded design goes through global and
 detailed routing with no violations.
 
@@ -1336,8 +1340,10 @@ KLayout's. The DEF is written for them: every cell `FIXED`, the pins on routing 
   (the DEF has the clock tree when written with `--clock`), estimate the wires from the placement
   (`estimate_parasitics -placement`) and report. The endpoints that fail hold, if any, go to `sasic hold`
   (section 4.11).
-- **Routing.** `global_route`, then `detailed_route`, on the same DEF. Nothing is placed or legalized: the
-  cells are where the fabric has them.
+- **Routing.** `global_route`, then `detailed_route`, on the same DEF, with signals on metal 1 to metal 5 and
+  the clock on metal 3 to metal 5. Nothing is placed or legalized: the cells are where the fabric has them.
+  The global router is given 80 % of each layer's tracks (`set_global_routing_layer_adjustment met1-met5
+  0.2`); one row of the table below gives it 70 % of metal 1.
 - **DRC and GDS.** The routed DEF with the cell GDS files gives the layout; KLayout's `sky130hd` deck checks
   it.
 
@@ -1347,23 +1353,47 @@ power rings:
 
 | Design | Tile | Fabric | Setup slack (ns) | Hold slack (ns) | Violations after detailed routing | KLayout metal DRC |
 |--------|------|--------|-----------------:|----------------:|----------------------------------:|------------------:|
-| arith | `nand2_11x66` | 10 × 10 | 13.83 | 0.57 | 0 | 0 |
-| arith | `fabric_11x66` | 10 × 10 | 13.81 | 0.58 | 0 | 0 |
-| 6502 | `nand2_11x66` | 10 × 10 | 13.24 | 0.66 | 0 | not run |
-| 6502, 253 inverters on stand-ins | `nand2_11x66` | 7 × 7 | 13.07 | 0.66 | 0 | not run |
-| 6502, 93 inverters on stand-ins | `nand2b_11x66` | 6 × 6 | 13.29 | 0.52 | 0 | not run |
-| z80 | `nand2_11x66` | 20 × 20 | 6.46 | 0.66 | not finished | not run |
-| z80 | `nand2_11x66` | 16 × 16 | 6.87 | 0.66 | not run | not run |
-| z80 | `nand2b_11x66` | 16 × 16 | 6.26 | 0.52 | not run | not run |
+| arith | `nand2_11x66` | 10 × 10 | 13.85 | 0.57 | 0 | 0 |
+| arith | `fabric_11x66` | 10 × 10 | 13.91 | 0.57 | 0 | 0 |
+| 6502 | `nand2_11x66` | 10 × 10 | 13.23 | 0.66 | 0 | 0 |
+| 6502, 253 inverters on stand-ins | `nand2_11x66` | 7 × 7 | 13.30 | 0.66 | 0 | 0 |
+| 6502, 93 inverters on stand-ins | `nand2b_11x66` | 6 × 6 | 13.29 | 0.52 | 0 | 0 |
+| z80 | `nand2_11x66` | 20 × 20 | 6.60 | 0.66 | 0 | 0 |
+| z80 | `nand2_11x66` | 16 × 16 | 6.82 | 0.66 | 110 | 16 |
+| z80, routed with 70 % of metal 1 | `nand2_11x66` | 16 × 16 | 6.82 | 0.66 | 0 | 0 |
+| z80, placed with `--seed 2` | `nand2b_11x66` | 16 × 16 | 5.65 | 0.50 | 116 | 26 |
 
-The Z80's global route completes with no congestion on 20 × 20 tiles (1,194.7 mm of wire, 44 % of the routing
-resources) and on 16 × 16 tiles of either NAND2 tile (1,101.7 mm and 66 % on `nand2_11x66`, 1,125.3 mm and 67 %
-on `nand2b_11x66`). On 15 × 15 and 13 × 13 tiles of `nand2b_11x66` it fails for congestion, with 77 % and 86 %
-of the resources in use, though the cells fit 12 × 12. Its detailed routing on 20 × 20, one thread in an
-emulated container, had not finished after more than five hours when this was written, and was not started
-on 16 × 16.
+**The Z80 and the router.** Its global route completes with no congestion on 20 × 20 tiles of `nand2_11x66`
+(1,150.3 mm of wire, 43 % of the routing resources) and on 16 × 16 (1,078.2 mm, 64 %). On 16 × 16 tiles of
+`nand2b_11x66` it is at the router's limit: the placement of the default seed fails for congestion with 70 %
+of the resources in use, and those of `--seed 2` and `--seed 3` complete with 67 % (1,138.6 mm and 1,125.8 mm),
+which is why the row above is seed 2. On `nand2_11x66` seeds 2 and 3 complete as the default does, with 63
+and 64 %. On `nand2b_11x66` the route also completes on 17 × 17 and 18 × 18 tiles, with 66 % and 60 %, and
+fails on 15 × 15 and 13 × 13, with 77 % and 86 %, though the cells fit 12 × 12.
 
-On 7 × 7 tiles, half the area of 10 × 10, the 6502's global route is 155.8 mm of wire against 203.6 mm; on
+The seed moves the Z80's timing as well: over the three seeds the setup slack on 16 × 16 tiles is 6.08 to
+6.82 ns on `nand2_11x66` and 5.65 to 6.22 ns on `nand2b_11x66`.
+
+Detailed routing of the 20 × 20 fabric ends with no violations after 26 passes: 1 h 11 min on eight threads
+in an emulated container.
+
+**16 × 16 tiles and the tie wires.** On 16 × 16 tiles of `nand2_11x66` the same settings leave 110 violations
+after all 65 of the router's passes, 11 h 14 min on five threads: shorts and spacings, all but two on metal 1
+and metal 2, in the tiles at the middle of the fabric, 16 of them in KLayout's count. The placement written without
+`--tie` routes with no violations in 33 passes and 32 min, so the tie wires are what the router cannot fit.
+Each row has one tie cell, a spare cell's tie wire runs along the row on metal 1, and where the tiles are
+full it meets the signal wires on the tracks the pins are reached from; the `RESET_B` pin of a spare
+flip-flop can be reached at one point only, and 1,888 of the 2,048 flip-flops are spare.
+
+Giving the global router 70 % of metal 1 in place of 80 %, with the other layers as they were, is enough:
+the global route is 1,125.9 mm with 70 % of the resources in use, the detailed route has 4 mm less wire on
+metal 1 and 12 mm more on metal 3, and it ends with no violations after 54 passes, 2 h 28 min on eight
+threads, and none in KLayout. The setting has little room. With 60 % of metal 1 the global route of this
+placement fails for congestion. With 70 % it completes for `--seed 2` and fails for `--seed 3`, and on
+`nand2b_11x66` the seed-2 placement fails with 70 % and with 75 %; that placement ends with 116 violations
+after 65 passes (17 h 40 min on five threads) with the 80 % of the other rows, 26 of them in KLayout's count.
+
+On 7 × 7 tiles, half the area of 10 × 10, the 6502's global route is 153.3 mm of wire against 203.5 mm; on
 6 × 6 tiles of `nand2b_11x66` it is 134.9 mm, with 46 % of the routing resources in use. The hold slack is
 lower on `nand2b_11x66` because its flip-flop is another cell.
 
@@ -1371,11 +1401,9 @@ None has a slew or a capacitance violation, and OpenROAD finds no unconnected in
 timing is from placement-based wire estimates, before routing; the KLayout run is the metal and via rules
 (the cells' own layers are the library's).
 
-All but one of these runs, and the timing and routing figures of sections 1.5 and 4.8 to 4.11, were made on
-netlists from before `synth.py` split buses (section 3.1). Those had buffers that drove nothing: 7 in `arith`,
-one or two in the 6502 and 26 or 53 in the Z80, by tile. They have not been repeated. The 6502 on 6 × 6 tiles
-of `nand2b_11x66` has, and it is the row above: without the two buffers the placement is another, the setup
-slack 13.29 ns for 13.36, and the hold slack and the routing result the same.
+All of these, and the timing and routing figures of sections 1.5 and 4.8 to 4.11, are of the netlists
+`tools/synth.py` writes now (section 3.1), placed with the default seed and effort except where a seed is
+named.
 
 ---
 

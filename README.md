@@ -116,8 +116,10 @@ python3 tools/tile_mix.py fabric/nand2_11x66.yaml fabric/nand2b_11x66.yaml fabri
 
 The mixed-gate tile needs less cell area and more tiles: its four flip-flops a tile run out first in 8 of the
 15 designs. These are counts of cells, a lower bound: the Z80 has cells for 12 × 12 tiles of `nand2b_11x66`,
-and its global route fails on 15 × 15 and completes on 16 × 16, where it also completes on `nand2_11x66`. The
-6502 routes on 6 × 6 tiles of `nand2b_11x66` with no violations. The flow guide, section 1.5, has the method
+and its global route fails on 15 × 15, completes on 16 × 16 with some placement seeds and not with others,
+and completes on 17 × 17; on `nand2_11x66` it completes on 16 × 16, where the detailed route ends with no
+violations once the router is given less of metal 1. The 6502 routes on 6 × 6 tiles of
+`nand2b_11x66` with no violations. The flow guide, section 1.5, has the method
 and what it leaves out.
 
 ## Directory Structure
