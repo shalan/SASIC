@@ -1387,11 +1387,15 @@ flip-flop can be reached at one point only, and 1,888 of the 2,048 flip-flops ar
 
 Giving the global router 70 % of metal 1 in place of 80 %, with the other layers as they were, is enough:
 the global route is 1,125.9 mm with 70 % of the resources in use, the detailed route has 4 mm less wire on
-metal 1 and 12 mm more on metal 3, and it ends with no violations after 54 passes, 2 h 28 min on eight
-threads, and none in KLayout. The setting has little room. With 60 % of metal 1 the global route of this
-placement fails for congestion. With 70 % it completes for `--seed 2` and fails for `--seed 3`, and on
-`nand2b_11x66` the seed-2 placement fails with 70 % and with 75 %; that placement ends with 116 violations
-after 65 passes (17 h 40 min on five threads) with the 80 % of the other rows, 26 of them in KLayout's count.
+metal 1 and 12 mm more on metal 3, and it ends with no violations after 54 passes, and none in KLayout:
+1 h 32 min on sixteen threads with nothing else on the machine, 2 h 28 min on eight threads beside two
+other routes, with the same count after every pass. Of the 1 h 32 min, 55 min are the six passes over the
+router's stubborn tiles, which clear the last 17 violations, and the last of them takes 30 min for one.
+
+The setting has little room. With 60 % of metal 1 the global route of this placement fails for congestion.
+With 70 % it completes for `--seed 2` and fails for `--seed 3`, and on `nand2b_11x66` the seed-2 placement
+fails with 70 % and with 75 %; that placement ends with 116 violations after 65 passes (17 h 40 min on five
+threads) with the 80 % of the other rows, 26 of them in KLayout's count.
 
 On 7 × 7 tiles, half the area of 10 × 10, the 6502's global route is 153.3 mm of wire against 203.5 mm; on
 6 × 6 tiles of `nand2b_11x66` it is 134.9 mm, with 46 % of the routing resources in use. The hold slack is
