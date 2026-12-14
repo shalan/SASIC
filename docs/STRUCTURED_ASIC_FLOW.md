@@ -934,7 +934,8 @@ sasic def fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json ou
     --clock output/arith.clock.json --repair output/arith.repair.json --tie -o output/arith.def
 ```
 
-`--clock`, `--repair`, `--hold` and `--tie` are each optional. Without `--clock`, the DEF has the clock as one net from
+`--clock`, `--repair`, `--hold` and `--tie` are each optional. `--tree-wires` is for a fabric whose own clock
+tree is routed (section 4.8). Without `--clock`, the DEF has the clock as one net from
 the pin to every flip-flop; without `--repair`, every net is as the netlist has it; without `--tie`, inputs
 that nothing drives are left open.
 
@@ -1280,7 +1281,9 @@ again. The nets `sasic def` then writes are, net for net, the ones `nand2_11x66`
 | Hold slack as placed (ns) | 0.218 | 0.360 |
 | Routed wire (mm), violations | 58.4, none | 54.1, none |
 
-The choice is a design's for as long as the tree's wires are routed with the design (see "Not done" below).
+The choice is a design's on a fabric whose tree has no wires yet. Once the tree is routed as part of the
+fabric (below), the fabric has made it: the tree's metal is there in every design, and `--tree built` is
+refused.
 
 **Measured.** OpenROAD, typical corner, a 20 ns clock propagated through the tree, wire resistance and
 capacitance from a global route with the tree's nets on metal 3 to metal 5; `nand2h_11x66` with power rings,
@@ -1328,12 +1331,133 @@ and an input that changes soon after the clock edge at the pins then fails hold 
 slack is 0.70 ns, and the route ends with no violations. A design on this fabric should expect to pad its
 inputs, or be given input delays that allow for the latency.
 
-**Not done.** The tree's cells and connections are fixed; its wires are still routed with each design, so
-the skew is a little different from one design to the next. Routing them once, as part of the fabric, is the
-step that would make the skew the fabric's too. The figures are for the typical corner, from global-route
-estimates and not from extracted wires, and without on-chip variation. Antenna violations are not repaired, as
-everywhere on a fixed fabric: the route of arith on 32 × 32 tiles ends with 21, and 12 of them are on nets of
-the tree, at the outputs of the buffers of the 8 × 8 blocks.
+**The tree's wires, routed once.** The tree's cells and connections are the fabric's. Its wires are too, once
+they are routed for the fabric with no design on it and kept. The nets kept are the ones no design changes: the
+net of the clock pin, and the net from every buffer and every gate of the tree to what it drives, down to the
+input of each tile's leaf buffer. That is one net for the pin and one for each buffer and gate that is not a
+leaf buffer: 129 on 10 × 10 tiles, 349 on 16 × 16 and 1,394 on 32 × 32. What a leaf buffer drives is the
+design's flip-flops in its tile, and what a gate's enable is tied to is the design's choice, so those nets are
+routed with the design.
+
+```bash
+# 1. the fabric with the nets of its clock tree and every input tied, and its netlist: what a router is given
+sasic fabric fabric/nand2h_11x66.yaml --cols 10 --rows 10 --rings --tree --verilog output/tree.v -o output/tree.def
+
+# 2. route it (OpenROAD: global_route, detailed_route, write_def output/tree.routed.def)
+
+# 3. the tree's wires out of the routed DEF, as a DEF of those nets alone: this file is kept with the fabric
+sasic tree fabric/nand2h_11x66.yaml --cols 10 --rows 10 --rings output/tree.routed.def -o output/tree.wires.def
+
+# 4. every design on that fabric has them
+sasic def fabric/nand2h_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+    --clock output/arith.clock.json --repair output/arith.repair.json --tie \
+    --tree-wires output/tree.wires.def -o output/arith.def
+
+# 5. and once the design is routed: does it still have the fabric's wires?
+sasic tree fabric/nand2h_11x66.yaml --cols 10 --rows 10 --rings output/arith.routed.def \
+    --same-as output/tree.wires.def
+```
+
+```
+nand2h_11x66_10x10: 10 x 10 tiles, ..., a clock tree of 124 buffers and 104 gates on 129 nets, every input tied -> output/tree.def, its netlist -> output/tree.v
+nand2h_11x66_10x10: the 129 nets of its clock tree as output/tree.routed.def has them routed, 5001.2 um of wire, 806 vias -> output/tree.wires.def
+sasic_top on nand2h_11x66_10x10: 14500 cells, 546 of them the design's, the fabric's clock tree running in 4 of its 100 tiles (124 clock buffers, 104 gates), the wires of the fabric's clock tree on 129 nets (5001.2 um of wire, 806 vias), ... -> output/arith.def
+nand2h_11x66_10x10: the 129 nets of its clock tree as output/arith.routed.def has them routed, 5001.2 um of wire, 806 vias, the same metal as in output/tree.wires.def
+```
+
+In the design's DEF the tree's nets come with their wires, marked `FIXED`, the word a DEF has for wires a
+router is to leave alone:
+
+```
+- clk_T7Y7__R0_N2L_0 ( T7Y7__R0_N2L_0 Y ) ( T7Y7__R0_CB A ) + USE CLOCK
+  + FIXED met1 ( 222410 219470 ) ( 226550 * )
+    NEW li1 ( 222410 219470 ) L1M1_PR_MR
+    NEW li1 ( 226550 219470 ) L1M1_PR_MR ;
+```
+
+- **The fabric is routed tied.** Step 1 ties every input as a design's DEF does, with each gate held shut,
+  though only the tree's wires are kept. Routed on a fabric with nothing tied (`--no-tie`), the wire from a
+  gate's output took the way the tie cell's wire needs to the same gate's enable, and the route of arith on
+  10 × 10 tiles was then left with 38 violations it could not remove, nearly all of them such shorts; on the
+  tied fabric it ends with none.
+- **The file** is a DEF: the fabric's name, units and die, and the tree's nets with their wires. A net is known
+  by what it joins and not by its name, so a design whose clock is called something else gets the same wires.
+  `sasic tree`, `sasic def` and `sasic fabric --tree-wires` refuse a file whose die or units are another
+  fabric's, one in which a net of the tree is missing, joins something else or has no wires, and one with a
+  via that is not the technology's.
+- **A design** on a routed fabric has all of the tree's nets, with or without flip-flops: the metal is there
+  whatever is on the fabric, and a design with nothing on the clock has every gate held shut. A design whose
+  clock does not go through the fabric's tree (no `--clock`, or a tree from `--tree built`) is refused with
+  `--tree-wires`.
+- **The check** (step 5) compares metal and not text: a router may cut a wire into pieces or write its paths
+  in another order. It names the first net whose wires, vias or patches are not the fabric's.
+- **The picture.** `sasic draw --tree-wires` draws the tree as it is routed in place of straight lines from
+  cell to cell, the part the clock runs in over the rest.
+
+In SiPath the three steps `sasic_tree`, `sasic_load` and `sasic_route` do steps 1 to 3
+(`examples/sipath/tree.yaml`), and a design file that names the wires under `extensions.sasic.tree_wires` gets
+steps 4 and 5 in every run (section 5.4).
+
+*Measured*: the tree alone, routed on the tied fabric with power rings, OpenROAD as in section 5.4.
+
+| Fabric | Nets of the tree | Wire (mm) | Vias | Violations | Nets with an antenna violation | The whole run (s) |
+|--------|-----------------:|----------:|-----:|-----------:|-------------------------------:|------------------:|
+| 10 × 10 |   129 |  5.00 |   806 | 0 |  0 |  24 |
+| 16 × 16 |   349 | 13.13 | 2,141 | 0 |  2 |  31 |
+| 32 × 32 | 1,394 | 53.35 | 8,764 | 0 | 12 | 110 |
+
+Designs on those fabrics, each routed to no violation with every net of the tree on the fabric's metal
+afterwards. The first three are the runs of the table above with `tree_wires` added; the wire is what the
+router drew for the design, which with the tree's is within 0.1 mm of what it drew before (212.0 mm for the
+6502, 495.7 mm for arith on 32 × 32 tiles).
+
+| Design | Fabric | Violations | Tree nets on the fabric's metal | Wire routed with the design (mm) | Antenna violations, and those on the tree |
+|--------|--------|-----------:|--------------------------------:|---------------------------------:|------------------------------------------:|
+| arith | 10 × 10 | 0 | 129 of 129 | 53.3 | 1, 0 |
+| 6502 | 16 × 16 | 0 | 349 of 349 | 198.7 | 8, 2 |
+| arith | 32 × 32 | 0 | 1,394 of 1,394 | 442.3 | 18, 12 |
+| 8,192 flip-flops | 32 × 32 | 0 | 1,394 of 1,394 | 720.5 | 34, 12 |
+
+The antenna violations on the tree are the same nets in every design of a fabric: the two of 16 × 16 tiles in
+the tree alone and under the 6502, the twelve of 32 × 32 in the tree alone and under both designs. They are
+the fabric's now, to be repaired once.
+
+The clock, from wires extracted with OpenRCX after the detailed route (typical corner, a 20 ns clock), with
+the tree routed with the design and with the tree routed once:
+
+| Design | Fabric | Skew, routed with the design (ps) | Skew, routed once (ps) | Latency, routed once (ns) | Spread at the leaf buffers' inputs (ps) |
+|--------|--------|----------------------------------:|-----------------------:|--------------------------:|----------------------------------------:|
+| arith | 10 × 10 |  39.5 |  40.6 | 1.177 – 1.218 |  2.3, over 4 tiles |
+| 6502 | 16 × 16 | 119.3 | 108.8 | 1.544 – 1.653 | 88.0, over 63 tiles |
+| arith | 32 × 32 |  39.3 |  42.3 | 2.323 – 2.365 |  8.3, over 7 tiles |
+| 8,192 flip-flops | 32 × 32 | not routed that way | 46.3 | 2.537 – 2.584 | 43.5, over all 1,024 tiles |
+
+Routing the tree once does not make the clock better or worse: the router is the same and so is what it is
+asked. What it changes is whose the wires are. The skew measured from extracted wires is larger than the
+global-route estimates of the tables above for the 6502 (109 ps against 75).
+
+**The same metal is not the same delay.** In arith on 32 × 32 tiles the clock is at the leaf buffers of its
+seven tiles after 2.214 to 2.222 ns. In the design of 8,192 flip-flops it is at the same seven after 2.388 to
+2.391 ns, 0.17 ns later, over the same wires. The extracted capacitance of the tree's nets is 7.81 pF under
+arith and 8.60 pF under the flip-flops: a design's own wires run next to the tree's, and the more of them
+there are, the more capacitance the tree's wires see. The tree's resistance, its shape and its antenna
+violations are the fabric's; its latency moves by some 7 % with what is routed around it, and its skew with it
+(8 ps over arith's seven tiles, 3 ps over the same seven under the flip-flops).
+
+**Not done.**
+
+- A leaf buffer's net is routed with the design. Wiring all eight flip-flops of every tile to its leaf buffer
+  would make that metal the fabric's too, at the price of every flip-flop's clock input switching in each tile
+  the clock runs in, and of a flip-flop no longer being free to be clocked by something else.
+- Nothing keeps a design's wires away from the tree's, so the latency depends on the design as measured above.
+  Wider spacing for the tree's nets, or shields, would be drawn once with the tree.
+- The antenna violations on the tree's nets are not repaired: a fixed fabric has no diode to add. They are
+  now the same nets in every design, so one repair of the tree's wires would serve them all.
+- The tree is routed with every gate's enable tied low. A design ties some of them high, from the other
+  output of the same tie cell; the four designs above routed with no violation, and nothing proves every
+  design will.
+- The wires are OpenROAD's for one fabric size; another size, or another margin, is another fabric and is
+  routed again. The figures are for the typical corner, without on-chip variation.
 
 ### 4.9 Fanout Repair
 
@@ -1657,8 +1781,8 @@ flow:
 ```
 
 `netlist` is the Verilog netlist synthesis writes next to the JSON one. `extensions.sasic` takes `tile`, `cols`,
-`rows`, `margin_sites`, `margin_rows` and `rings` as `sasic place` does, and `tie` and `power`, both on unless
-set to `false`, as `sasic def` does. A flow that leaves a step out is refused before anything runs: `sasic_clock`
+`rows`, `margin_sites`, `margin_rows` and `rings` as `sasic place` does, `tie` and `power`, both on unless
+set to `false`, as `sasic def` does, and `tree_wires`, the wires of the fabric's own clock tree (below). A flow that leaves a step out is refused before anything runs: `sasic_clock`
 without a placement, `sasic_hold` without a load before it, `sasic_route` without a load.
 
 **The steps.**
@@ -1671,6 +1795,7 @@ without a placement, `sasic_hold` without a load before it, `sasic_route` withou
 | `sasic_load` | OpenROAD: reads the fabric, times it | `hold_margin` | - |
 | `sasic_hold` | `sasic hold` | `per_buffer`, `margin`, `max_buffers` | fewest endpoints left, then fewest buffers |
 | `sasic_route` | OpenROAD: global and detailed routing | `adjustment`, `min_layer_adjustment`, `detailed`, `iters`, `max_drc`, `max_antenna` | fewest violations, then setup slack |
+| `sasic_tree` | `sasic fabric --tree`: the fabric with no design on it | - | - |
 
 On a fabric with a clock tree of its own (section 4.8) `sasic_clock` builds nothing: it reports the tree
 (`sasic_clock_buffers`, `sasic_clock_gates`, `sasic_clock_levels`) and where the clock runs in it
@@ -1702,6 +1827,43 @@ given there. Then `global_route` and `detailed_route`, and nothing else: no timi
 antenna diodes and no fill, since each would add a cell or move one. A route with more violations than
 `max_drc` (0) fails. Antenna violations are counted and limited only when `max_antenna` is set: a fixed fabric
 has no diode to add.
+
+**The fabric's clock tree, routed once** (section 4.8). `examples/sipath/tree.yaml` is a flow with no design
+in it: `sasic_tree`, `sasic_load` and `sasic_route`. `sasic_tree` takes the place of the four steps that put a
+design on the fabric and writes the fabric with its tree's nets and every input tied; the route that follows
+keeps the tree's wires in `tree_wires.def` (`sasic_tree_nets`, `sasic_tree_wire_mm`, `sasic_tree_vias`), and
+the whole routed fabric in `tree_routed.def`. SiPath wants a netlist in every design file, and this one's is
+`none.v`, a module of nothing.
+
+```bash
+python3 -m sipath run examples/sipath/tree.yaml runs/tree     # 24 s; 129 nets, 5.00 mm of wire, 806 vias
+```
+
+A design on the same fabric (the same tile, size and margin) names the file:
+
+```yaml
+extensions:
+  sasic:
+    tile: fabric/nand2h_11x66.yaml
+    cols: 10
+    rows: 10
+    rings: true
+    tree_wires: runs/tree/sasic_route/0/tree_wires.def    # from the directory sipath runs in
+```
+
+- A file that is not this fabric's tree stops the first step that reads it, with what is wrong.
+- `sasic_place` writes the fabric without the wires: the design's clock is not in the tree until `sasic_clock`
+  has run. From `sasic_clock` on, every DEF has them.
+- `sasic_load` stops unless exactly the tree's nets came into OpenROAD with wires.
+- `sasic_route` does not leave the wires to the routers' regard for `FIXED`. Before `global_route` it makes
+  special wiring of them, which the routers take as part of the fabric, as they do the power grid. Afterwards
+  it turns them back into the nets' own wires, so that extraction, timing and the antenna check see them as
+  the clock's, and compares the routed design with the file: a net of the tree that does not have the
+  fabric's metal fails the attempt. `sasic_tree_nets_kept` is the number of nets held this way. In one trial
+  without any of it, arith on 10 × 10 tiles in plain `global_route` and `detailed_route`, all 129 nets kept
+  their wires too.
+- A flow on a routed fabric has to have `sasic_clock` before the load: `sasic_route` refuses a design whose
+  clock is not in the tree.
 
 **Measured.** `examples/sipath/arith.yaml` as above, with SiPath of 13 December 2026, OpenROAD
 26Q4-2853-g93e80ffb10 from SiPath's tool image and 12 threads. The whole run takes one minute.
@@ -2045,7 +2207,8 @@ tech/
   techmap_2.v           technology mapping rules (section 3.5)
 sasic/                  the sasic package and command; sipath_plugin.py is its steps for SiPath (section 5.4)
 examples/
-  sipath/               a design file that runs arith in SiPath, and its constraints
+  sipath/               design files for SiPath: arith.yaml runs arith, tree.yaml routes the clock tree of
+                        nand2h_11x66 once (section 4.8); their constraints
 tools/
   synth.py              synthesis wrapper
   synthesize_all.sh     batch synthesis

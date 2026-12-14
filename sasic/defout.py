@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from .clock import ClockSpec, Tree, enables, is_fabric_tree, split_net
+from .clock import ClockSpec, Tree, enables, is_fabric_tree, split_net, trunk_nets
 from .fabric import Fabric
 from .hold import Hold, pad_nets
 from .netlist import Netlist
@@ -20,6 +20,7 @@ from .place import PlacementError, check_fit
 from .power import Grid, build_grid, def_pins, def_specialnets, def_vias
 from .repair import Repair, apply
 from .tie import tie_nets
+from .treewires import Wires, spell_wiring, unrouted
 
 
 def _head(fabric: Fabric, design: str, grid: Grid | None) -> list[str]:
@@ -78,21 +79,35 @@ def _net(name: str) -> str:
 
 
 def design_nets(fabric: Fabric, netlist: Netlist, pl: dict[str, str], clock: tuple[ClockSpec, Tree] | None = None,
-                repair: Repair | None = None, tie: bool = False,
-                hold: Hold | None = None) -> dict[str, list[tuple[str | None, str]]]:
+                repair: Repair | None = None, tie: bool = False, hold: Hold | None = None,
+                wires: Wires | None = None) -> dict[str, list[tuple[str | None, str]]]:
     """The nets of the placed design as the DEF has them: the design's own, with the nets a repair cut replaced
     by their pieces, the clock net cut at the clock tree's buffers, the endpoints a hold padding names behind
     their buffers, and the open inputs tied, as far as each is asked for. A cell of the design is named by its
-    instance, any other by its fabric cell."""
+    instance, any other by its fabric cell.
+
+    With the wires of the fabric's own clock tree (treewires.py) the tree's nets are there whatever the design:
+    a design with nothing on the clock gets them too, every gate held shut. WiresError when the design's clock
+    does not go through the fabric's tree."""
     nets = apply(netlist.nets, repair) if repair else netlist.nets
     if clock:
         nets = split_net(fabric, netlist, *clock, nets=nets)
+    still = False
+    if wires is not None:
+        on_pin = next((net for net, terms in nets.items() if (None, wires.pin) in terms), None)
+        if on_pin is None or len(nets[on_pin]) == 1:
+            # nothing on the clock: the fabric's metal is there all the same
+            trunk = trunk_nets(fabric, wires.pin, on_pin, taken=set(nets) | set(netlist.ports))
+            nets = {net: terms for net, terms in nets.items() if net != on_pin} | trunk
+            still = True
+        wires.of(nets, netlist.name)
     if hold:
         nets = pad_nets(fabric, nets, hold)
     if not tie:
         return nets
     # on a fabric with a clock tree of its own the tie cells also say where the clock runs
-    return tie_nets(fabric, netlist, pl, nets, levels=enables(fabric, clock[1]) if clock else None)
+    tree = Tree([("r", "root", None)], []) if still else clock[1] if clock else None
+    return tie_nets(fabric, netlist, pl, nets, levels=enables(fabric, tree) if tree else None)
 
 
 def placed_names(fabric: Fabric, pins: list[Pin], netlist: Netlist,
@@ -115,6 +130,18 @@ def placed_names(fabric: Fabric, pins: list[Pin], netlist: Netlist,
     return name_of, net_of, spare
 
 
+def unused_pins(spare: list[str], nets: dict[str, list], what: str) -> list[str]:
+    """The pins of ``spare`` (placed_names) that are still on no net of the design as it stands (design_nets):
+    the routed clock tree of a fabric is on the clock pin whether the design has a clock or not. Raises
+    PlacementError when a net made for the design has the name of one of them."""
+    on_net = {port for terms in nets.values() for inst, port in terms if inst is None}
+    spare = [p for p in spare if p not in on_net]
+    clash = sorted(set(spare) & set(nets))
+    if clash:
+        raise PlacementError(f"{what}: the net {clash[0]} made for it has the name of a pin of the fabric")
+    return spare
+
+
 def clock_nets(fabric: Fabric, nets: dict[str, list], clock: tuple[ClockSpec, Tree]) -> set[str]:
     """The nets of a design's nets (design_nets) that a clock tree drives: the one on the clock pin and the one
     each of its buffers and gates drives."""
@@ -127,7 +154,7 @@ def clock_nets(fabric: Fabric, nets: dict[str, list], clock: tuple[ClockSpec, Tr
 
 def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str],
                clock: tuple[ClockSpec, Tree] | None = None, repair: Repair | None = None, tie: bool = False,
-               power: bool = True, hold: Hold | None = None) -> str:
+               power: bool = True, hold: Hold | None = None, wires: Wires | None = None) -> str:
     """The fabric with the design on it: used cells under the design's instance names, and the design's nets.
 
     With a clock tree, the clock net is cut at every buffer: the pin drives the first buffers and each buffer
@@ -137,27 +164,48 @@ def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, 
     is there unless ``power`` is off or the tile describes none (see power.py).
 
     The nets of a fabric's own clock tree (fixedclock.py) are marked as clock nets, so that a router gives them
-    the clock's layers in every design."""
+    the clock's layers in every design. With the tree's wires (treewires.py) its fixed nets have them, as
+    ``+ FIXED`` wiring: the same metal in every design, which a router is to leave as it is."""
     grid = build_grid(fabric) if power else None
     _supplies(grid, pins, fabric.name)
     names, net_of, spare = placed_names(fabric, pins, netlist, pl)
     name_of = {slot: _instance(inst) for slot, inst in names.items()}
     out = (_head(fabric, netlist.name, grid) + _components(fabric, name_of)
            + _pins(pins, {p: _net(n) for p, n in net_of.items()}, grid))
-    nets = design_nets(fabric, netlist, pl, clock, repair, tie, hold)
+    nets = design_nets(fabric, netlist, pl, clock, repair, tie, hold, wires)
     if grid:
         clash = sorted({grid.power.power_net, grid.power.ground_net} & set(nets))
         if clash:
             raise PlacementError(f"{netlist.name} has a net named {clash[0]}, which is a supply net of the power grid")
         out += def_specialnets(grid)
-    clash = sorted(set(spare) & set(nets))
-    if clash:
-        raise PlacementError(f"{netlist.name}: the net {clash[0]} made for it has the name of a pin of the fabric")
+    spare = unused_pins(spare, nets, netlist.name)
+    fixed = wires.of(nets, netlist.name) if wires else {}
     marked = clock_nets(fabric, nets, clock) if clock and is_fabric_tree(fabric, clock[1]) else set()
+    marked |= set(fixed)
     out.append(f"NETS {len(nets) + len(spare)} ;")
     for net, terms in nets.items():
         joined = " ".join(f"( PIN {pin} )" if inst is None else f"( {_instance(inst)} {pin} )" for inst, pin in terms)
-        out.append(f"- {_net(net)} {joined}{' + USE CLOCK' if net in marked else ''} ;")
+        wiring = f"\n  + FIXED {spell_wiring(fixed[net])}" if fixed.get(net) else ""
+        out.append(f"- {_net(net)} {joined}{' + USE CLOCK' if net in marked else ''}{wiring} ;")
     out += [f"- {p} ( PIN {p} ) ;" for p in spare]
     out += ["END NETS", "END DESIGN"]
     return "\n".join(out) + "\n"
+
+
+def bare(name: str) -> Netlist:
+    """a design of nothing: what is on a fabric that has only its own clock tree"""
+    return Netlist(name, "", {}, {}, {})
+
+
+def tree_def(fabric: Fabric, pins: list[Pin], name: str | None = None, power: bool = True,
+             wires: Wires | None = None, tie: bool = True) -> str:
+    """The fabric with no design on it and the nets of its own clock tree: what a router is given to draw the
+    tree's wires once (treewires.py). With ``wires``, the nets have them: the fabric as every design finds it.
+    WiresError when the fabric has no clock tree of its own.
+
+    Every input is tied, as in a design, unless ``tie`` is off, and every gate of the tree held shut. The tie
+    wires are no part of the fabric, a design ties its own; they are there so that the router draws the tree's
+    wires where they leave a way to the pins around them. Drawn alone, a gate's output wire runs across the
+    way to its own enable pin in every few tiles, and no design could be routed."""
+    wires = wires or unrouted(fabric, pins)
+    return placed_def(fabric, pins, bare(name or fabric.name), {}, tie=tie, power=power, wires=wires)

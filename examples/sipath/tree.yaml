@@ -1,0 +1,35 @@
+# The clock tree of 10 x 10 tiles of nand2h_11x66, routed once: a SiPath run with no design in it. From the
+# repository's root, with sasic installed (pip install -e ".[sipath]"):
+#
+#   python3 -m sipath run examples/sipath/tree.yaml runs/tree
+#
+# It leaves the tree's wires in runs/tree/sasic_route/0/tree_wires.def. A design on the same fabric (the same
+# tile, size and margin) names that file in its own design file and gets the same wires:
+#
+#   extensions:
+#     sasic: {tile: fabric/nand2h_11x66.yaml, cols: 10, rows: 10, rings: true,
+#             tree_wires: runs/tree/sasic_route/0/tree_wires.def}
+#
+# docs/STRUCTURED_ASIC_FLOW.md, "The tree's wires, routed once", says what the steps do.
+name: tree
+top: sasic_top
+pdk: sky130A
+mode: macro
+is_core: true                  # the fabric routes up to metal 5 and has its own power grid there
+core_utilization: 0.5          # SiPath asks a soft macro for a floorplan; the fabric's DEF is the one read
+netlist: none.v                # and every design file for a netlist: this one is a module of nothing
+sdc: sasic_top.sdc
+clock_ports: [clk]
+
+plugins: [sasic.sipath_plugin]
+extensions:
+  sasic:
+    tile: fabric/nand2h_11x66.yaml    # from the directory sipath runs in
+    cols: 10
+    rows: 10
+    rings: true
+
+flow:
+- step: sasic_tree                   # the fabric with its clock tree's nets, every input tied as in a design
+- step: sasic_load
+- step: sasic_route                  # routes it, and keeps the tree's wires

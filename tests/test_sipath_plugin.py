@@ -6,15 +6,19 @@ import re
 import tempfile
 import unittest
 
-from sasic.defout import placed_def
+from sasic.clock import layout, read_tree
+from sasic.defout import placed_def, tree_def
+from sasic.fabric import build_fabric
 from sasic.netlist import load_netlist
 from sasic.pins import plan
 from sasic.place import read_placement, wirelength
 from sasic.tile import load_tile
-from sasic.vlogout import identifier, placed_verilog
+from sasic.treewires import read_wires, routed_tree, wires_def
+from sasic.vlogout import identifier, placed_verilog, tree_verilog
 
 from test_netlist import random_design
 from test_tile import NAND2
+from test_treewires import fake_route
 
 try:
     import sipath  # noqa: F401
@@ -22,7 +26,7 @@ except ImportError:
     sipath = None
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-STEPS = ("sasic_place", "sasic_clock", "sasic_repair", "sasic_hold", "sasic_load", "sasic_route")
+STEPS = ("sasic_place", "sasic_clock", "sasic_repair", "sasic_hold", "sasic_load", "sasic_route", "sasic_tree")
 ROUTED = "Number of violations = 0\nTotal wire length = 5210 um\nTotal number of vias = 804"
 
 
@@ -93,7 +97,8 @@ class PluginTest(unittest.TestCase):
         for name in STEPS:
             self.assertIn(name, steps)
         self.assertEqual({n for n in STEPS if getattr(steps[n], "tool", False)},
-                         {"sasic_place", "sasic_clock", "sasic_repair", "sasic_hold"})
+                         {"sasic_place", "sasic_clock", "sasic_repair", "sasic_hold", "sasic_tree"})
+        self.assertEqual((steps["sasic_tree"].requires, steps["sasic_tree"].provides), (set(), {"sasic_placed"}))
         self.assertEqual((steps["sasic_place"].requires, steps["sasic_place"].provides), ({"netlist"}, {"sasic_placed"}))
         self.assertEqual(steps["sasic_load"].provides, {"floorplan", "placed", "sasic_timed"})
         self.assertEqual(steps["sasic_hold"].requires, {"sasic_placed", "sasic_timed"})
@@ -109,7 +114,8 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(self.params.DECLARED["sasic_route"]["adjustment"].default, 0.2)
         self.assertIsNone(self.params.DECLARED["sasic_route"]["min_layer_adjustment"].default)
         self.assertEqual(set(self.registry.EXTENSIONS["sasic"]),
-                         {"tile", "cols", "rows", "margin_sites", "margin_rows", "rings", "tie", "power"})
+                         {"tile", "cols", "rows", "margin_sites", "margin_rows", "rings", "tie", "power",
+                          "tree_wires"})
         self.assertTrue(self.registry.EXTENSIONS["sasic"]["tile"].required)
         with self.assertRaisesRegex(ValueError, "sasic_route.min_layer_adjustment"):
             self.params.check("sasic_route", {"min_layer_adjustment": 1.5})
@@ -263,6 +269,142 @@ class PluginTest(unittest.TestCase):
             with self.assertRaises(self.StepFailed):
                 self.step(f, "sasic_clock", placed, [{"tree": "fabric"}])
             self.assertRegex(f.attempts[-1].error, "describes no clock tree of its own")
+
+    def routing(self, edit=None):
+        """Sessions that also write a DEF when asked to: the DEF ``source`` names, with a wire on every net that
+        has none (test_treewires.fake_route), which is what a session would write after routing. ``edit`` changes
+        the text of every write after the first."""
+        test = self
+
+        class Routing(type(self).Session):  # the plain fake session, whatever a call before this left
+            source, writes = None, 0
+
+            def run(self, script, check=True, timeout=None):
+                m = re.search(r"write_def \{(.+?)\}", script)
+                if m:
+                    with open(Routing.source) as fh:
+                        text = fake_route(fh.read())
+                    if edit and Routing.writes:
+                        text = edit(text)
+                    Routing.writes += 1
+                    with open(m.group(1), "w") as fh:
+                        fh.write(text)
+                return super().run(script, check=check, timeout=timeout)
+        test.Session = Routing
+        return Routing
+
+    def test_the_clock_tree_is_routed_once(self):
+        tile = NAND2.replace("nand2_11x66", "nand2h_11x66")
+        fab = build_fabric(load_tile(tile), 3, 3)
+        pins = plan(fab.die_w, fab.die_h)
+        with tempfile.TemporaryDirectory() as td:
+            # the fabric's own flow: nothing on it but the tree, and the tree's wires are what it leaves
+            sessions = self.routing()
+            f = self.flow(self.design(tile=tile), os.path.join(td, "tree"))
+            bare = self.step(f, "sasic_tree")
+            self.assertEqual((bare.kind, bare.metrics["sasic_tree_nets"], bare.metrics["sasic_clock_gates"]),
+                             ("tool", 12, 10))
+            with open(bare.outputs["sasic"]["def"]) as fh:
+                self.assertEqual(fh.read(), tree_def(fab, pins, "sasic_top"))
+            with open(bare.outputs["sasic"]["verilog"]) as fh:
+                self.assertEqual(fh.read(), tree_verilog(fab, pins, "sasic_top"))
+            sessions.source = bare.outputs["sasic"]["def"]
+            route = self.step(f, "sasic_route", self.step(f, "sasic_load", bare))
+            self.assertEqual((route.metrics["sasic_tree_nets"], route.metrics["sasic_tree_wire_mm"],
+                              route.metrics["sasic_tree_vias"], route.metrics["sasic_tree_nets_kept"]),
+                             (12, 0.018, 12, 0))
+            kept = route.outputs["sasic_tree_wires"]
+            wires = read_wires(kept, fab, pins)
+            with open(kept) as fh:
+                self.assertEqual(fh.read(), wires_def(fab, pins, routed_tree(fake_route(tree_def(fab, pins, "sasic_top")),
+                                                                             fab, pins)))
+            f.close()
+
+            # a design on that fabric has the wires from the clock tree on, and its own nets are routed around them
+            d = self.design(tile=tile, tree_wires=kept)
+            sessions = self.routing()
+            f = self.flow(d, os.path.join(td, "design"))
+            placed = self.step(f, "sasic_place", variants=[{"seed": 1, "effort": 20}])
+            self.assertNotIn("tree_nets", placed.outputs["sasic"])
+            with open(placed.outputs["sasic"]["def"]) as fh:
+                self.assertNotIn("+ FIXED met", fh.read())
+            clock = self.step(f, "sasic_clock", placed)
+            nets = clock.outputs["sasic"]["tree_nets"]
+            self.assertEqual((len(nets), clock.metrics["sasic_tree_nets"]), (12, 12))
+            with open(clock.outputs["sasic"]["def"]) as fh:
+                text = fh.read()
+            self.assertEqual(text.count("+ FIXED met1"), 12)
+            n = load_netlist(d.netlist)
+            _, n, pl = read_placement(placed.outputs["sasic"]["placement"], load_tile(tile), n)
+            tree = read_tree(clock.outputs["sasic"]["clock"], layout(fab, pins), n, pl, pins)
+            self.assertEqual(text, placed_def(fab, pins, n, pl, tree, tie=True, wires=wires))
+            # a tree built for the design would leave the fabric's wires out
+            with self.assertRaises(self.StepFailed):
+                self.step(f, "sasic_clock_built", placed, [{"tree": "built"}], fn="sasic_clock")
+            self.assertRegex(f.attempts[-1].error, r"extensions\.sasic\.tree_wires: sasic_top does not have the "
+                                                   r"fabric's clock tree as it is routed")
+
+            # the load checks that the wires came in, on those nets and no others
+            with self.assertRaises(self.StepFailed):
+                self.step(f, "sasic_load", clock)
+            self.assertRegex(f.attempts[-1].error, "the wires of the fabric's clock tree did not come in with .*: "
+                                                   "12 nets have them there, 0 of those here, and 0 other nets")
+            answers = {"getWire] ne": "\n".join(nets), "getBottomLayer": "M1M2_PR met1 met2",
+                       "getNonDefaultRule": "met1 140 met2 140"}
+            f = self.flow_again(f, d, os.path.join(td, "design"), answers)
+            load = self.step(f, "sasic_load_wired", clock, fn="sasic_load")
+            sessions.source = clock.outputs["sasic"]["def"]
+            route = self.step(f, "sasic_route", load)
+            self.assertEqual((route.metrics["sasic_tree_nets_kept"], route.metrics["drc"]), (12, 0))
+            self.assertNotIn("sasic_tree_wires", route.outputs)
+            asked = "\n".join(self.sessions[-1].scripts)
+            # held as special wiring while the routers run, and plain wires again before anything is checked
+            hold, glob, detail, free, check = (asked.index(w) for w in (
+                "odb::dbSWire_create", "global_route ", "detailed_route ", "clearSpecial", "check_antennas"))
+            self.assertTrue(hold < glob < detail < free < check)
+            self.assertEqual((asked.count("odb::dbSWire_create $net ROUTED"), asked.count("$net clearSpecial")), (12, 12))
+            self.assertEqual(asked.count("$enc newPath $L FIXED"), 24)  # two paths a net, fixed again
+            self.assertNotIn("$enc newPath $L ROUTED", asked)
+
+            # a wire of the tree that is not as it was after routing fails the route
+            self.routing(lambda t: t.replace("+ FIXED met1 ( 1000 2000 )", "+ FIXED met1 ( 1000 2500 )"))
+            f = self.flow_again(f, d, os.path.join(td, "design"), answers)
+            self.Session.source = clock.outputs["sasic"]["def"]
+            with self.assertRaises(self.StepFailed):
+                self.step(f, "sasic_route_moved", load, fn="sasic_route")
+            self.assertRegex(f.attempts[-1].error, "1 nets of the fabric's clock tree do not have the fabric's wires "
+                                                   "after routing, the first the one joining .*the pin clk")
+
+            # without the clock tree the fabric loaded has no wires, and the route says what is missing
+            f = self.flow_again(f, d, os.path.join(td, "design"))
+            early = self.step(f, "sasic_load_early", placed, fn="sasic_load")
+            with self.assertRaises(self.StepFailed):
+                self.step(f, "sasic_route_early", early, fn="sasic_route")
+            self.assertRegex(f.attempts[-1].error, "the fabric loaded does not have its wires: put sasic_clock before")
+        del self.Session
+
+    def test_wires_that_are_not_the_fabrics_stop_the_first_step(self):
+        tile = NAND2.replace("nand2_11x66", "nand2h_11x66")
+        with tempfile.TemporaryDirectory() as td:
+            f = self.flow(self.design(tile=tile, tree_wires=os.path.join(td, "none.def")), td)
+            with self.assertRaises(self.StepFailed):
+                self.step(f, "sasic_place", variants=[{"effort": 0}])
+            self.assertRegex(f.attempts[-1].error, r"extensions\.sasic\.tree_wires: no file .*none\.def")
+            fab = build_fabric(load_tile(tile), 4, 4)
+            pins = plan(fab.die_w, fab.die_h)
+            other = os.path.join(td, "other.def")
+            with open(other, "w") as fh:
+                fh.write(wires_def(fab, pins, routed_tree(fake_route(tree_def(fab, pins)), fab, pins)))
+            f = self.flow(self.design(tile=tile, tree_wires=other), os.path.join(td, "b"))
+            with self.assertRaises(self.StepFailed):
+                self.step(f, "sasic_place", variants=[{"effort": 0}])
+            self.assertRegex(f.attempts[-1].error, r"extensions\.sasic\.tree_wires: .*other\.def: not a DEF of "
+                                                   r"nand2h_11x66_3x3")
+            # and a fabric with no tree of its own has none to route
+            f = self.flow(self.design(), os.path.join(td, "c"))
+            with self.assertRaises(self.StepFailed):
+                self.step(f, "sasic_tree")
+            self.assertRegex(f.attempts[-1].error, "sasic_tree: .* describes no clock tree of its own")
 
     def test_tie_and_power_are_the_design_files(self):
         d = self.design(tie=False, power=False)

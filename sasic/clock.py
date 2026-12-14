@@ -25,6 +25,7 @@ between the two trees by how evenly they are loaded is new here.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .fabric import Fabric
@@ -168,6 +169,34 @@ def fixed_use(fabric: Fabric, tree: Tree) -> dict[str, int]:
             "tiles": len(leaf), "tiles_on": len(leaf & on),
             "blocks": len(plan.gates) - len(leaf), "blocks_on": len((set(plan.gates) - leaf) & on),
             "buffers_on": len(set(plan.buffers) & on)}
+
+
+def trunk_nets(fabric: Fabric, pin: str, name: str | None = None,
+               taken: Iterable[str] = ()) -> dict[str, list[tuple[str | None, str]]]:
+    """The nets of the fabric's own clock tree that every design has the same: the one on the clock pin, and the
+    one from each trunk buffer and each gate to what it drives. (A leaf buffer's net is the design's: it goes
+    to the design's cells on the clock.) They are what split_net makes of a design's clock net, here with no
+    design: ``<name>`` and ``<name>_<fabric cell>``, ``name`` being the pin's unless given, and the buffers'
+    nets kept clear of the names in ``taken``."""
+    plan = fabric.clock_plan
+    by_type = buffer_pins(fabric)
+
+    def pins_of(cell):
+        return (plan.gates[cell].clock, plan.gates[cell].out) if cell in plan.gates else by_type[fabric.cells[cell].type]
+
+    stem = pin if name is None else name
+    taken = set(taken) | {stem}
+    out = {}
+    for d, loads in plan.drives.items():
+        if not loads:
+            continue
+        net, n = (stem if d == PIN else f"{stem}_{d}"), 0
+        while d != PIN and net in taken:
+            n += 1
+            net = f"{stem}_{d}_{n}"
+        taken.add(net)
+        out[net] = [(None, pin) if d == PIN else (d, pins_of(d)[1])] + [(x, pins_of(x)[0]) for x in loads]
+    return out
 
 
 def buffer_pins(fabric: Fabric) -> dict[str, tuple[str, str]]:
