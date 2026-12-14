@@ -243,6 +243,74 @@ class CliTest(unittest.TestCase):
             self.assertEqual((rc, err), (0, ""))
             self.assertIn(", 0.2 s of annealing, ", out)
 
+    def test_a_fabric_with_a_clock_tree_of_its_own(self):
+        design = random_design(60, flops=30)
+        tile = "fabric/nand2h_11x66.yaml"
+        with tempfile.TemporaryDirectory() as d:
+            placement, clock, out_def, svg = (os.path.join(d, x) for x in ("p.json", "c.json", "p.def", "p.svg"))
+            rc, out, err = sasic("check", tile)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r", a clock tree of its own \(trunk buffer R0_CB, leaf buffer R5_CB, gates R5_N2R_0 "
+                                  r"and R0_N2L_0, gated blocks of 8 tiles a side\)\n$")
+            rc, out, err = sasic("fabric", tile, "--cols", "3", "--rows", "3", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"1305 cells \(28 clock, 306 infra, 971 logic\), .*, "
+                                  r"a clock tree of 10 buffers and 10 gates -> ")
+            sasic("place", tile, design, "--cols", "3", "--rows", "3", "--effort", "20", "-o", placement)
+            # the tree is the fabric's: the fanout asked for is not what decides it
+            rc, out, err = sasic("clock", tile, design, placement, "--fanout", "4", "-o", clock)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"^sasic_top on nand2h_11x66_3x3: clock clk to 30 cells through the fabric's tree "
+                                  r"\(10 buffers and 10 gates, 4 in a row\): it runs in (\d) of the 9 tiles and 1 of "
+                                  r"the 1 gated block, through \d+ buffers, wire \d+\.\d\d mm, latency \d+\.\d um, "
+                                  r"skew \d+\.\d um -> " + re.escape(clock))
+            on = int(re.search(r"it runs in (\d+) of", out).group(1))
+            t, n = load_tile(os.path.join(os.path.dirname(NAND2), "nand2h_11x66.yaml")), load_netlist(design)
+            f, _, pl = read_placement(placement, t, n)
+            self.assertEqual(on, len({(f.cells[c].tx, f.cells[c].ty) for i, c in pl.items()
+                                      if n.cells[i].endswith("dfbbp_1")}))
+            pins = plan(f.die_w, f.die_h)
+            tree = read_tree(clock, layout(f, pins), n, pl, pins)
+
+            rc, out, err = sasic("def", tile, design, placement, "--clock", clock, "--tie", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, rf"94 of them the design's, the fabric's clock tree running in {on} of its 9 tiles "
+                                  r"\(10 clock buffers, 10 gates\), \d+ open inputs tied, ")
+            with open(out_def) as fh:
+                text = fh.read()
+            self.assertEqual(text, placed_def(f, pins, n, pl, tree, tie=True))
+            self.assertEqual(text.count(" + USE CLOCK ;"), 1 + 10 + 10 - (9 - on))
+
+            rc, out, err = sasic("draw", tile, design, placement, "--clock", clock, "-o", svg)
+            self.assertEqual((rc, err), (0, ""))
+            with open(svg) as fh:
+                self.assertIn(f"the rest of it, held still ({2 * (9 - on)})", fh.read())
+
+            # the tree is a choice: --tree fabric is the default here, --tree built builds one for the design
+            again = os.path.join(d, "c2.json")
+            rc, out, err = sasic("clock", tile, design, placement, "--tree", "fabric", "--fanout", "4", "-o", again)
+            self.assertEqual((rc, err), (0, ""))
+            with open(clock) as a, open(again) as b:
+                self.assertEqual(a.read(), b.read())
+            rc, out, err = sasic("clock", tile, design, placement, "--tree", "built", "--fanout", "4", "-o", again)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"^sasic_top on nand2h_11x66_3x3: clock clk to 30 cells through \d+ buffers in 2 "
+                                  r"levels, wire ")
+            rc, out, err = sasic("def", tile, design, placement, "--clock", again, "--tie", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"94 of them the design's, \d+ clock buffers, \d+ open inputs tied, ")
+            with open(out_def) as fh:
+                self.assertNotIn(" + USE CLOCK ;", fh.read())
+            # a tile without a tree of its own has only the built one
+            plain = "fabric/nand2_11x66.yaml"
+            sasic("place", plain, design, "--cols", "3", "--rows", "3", "--effort", "0", "-o", placement)
+            rc, out, err = sasic("clock", plain, design, placement, "--tree", "fabric", "-o", again)
+            self.assertEqual((rc, out), (1, ""))
+            self.assertRegex(err, r"^sasic: \S*nand2_11x66\.yaml describes no clock tree of its own \(clock_tree\): "
+                                  r"a tree is built for the design\n$")
+            rc, out, err = sasic("clock", plain, design, placement, "--tree", "built", "-o", again)
+            self.assertEqual((rc, err), (0, ""))
+
     def test_clock_then_def(self):
         design = random_design(60, flops=30)
         tile = "fabric/nand2_11x66.yaml"

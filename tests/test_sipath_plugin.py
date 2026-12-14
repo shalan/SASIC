@@ -2,6 +2,7 @@
 for real; the two that drive OpenROAD get SiPath's fake session, so what is checked of them is what they ask of
 OpenROAD and what they do with canned answers. Skipped when SiPath is not installed."""
 import os
+import re
 import tempfile
 import unittest
 
@@ -226,6 +227,42 @@ class PluginTest(unittest.TestCase):
             rep = read_repair(repair.outputs["sasic"]["repair"], fab, pins, n, pl)
             with open(repair.outputs["sasic"]["def"]) as fh:
                 self.assertEqual(fh.read(), placed_def(fab, pins, n, pl, tree, rep, tie=True))
+
+    def test_a_fabric_with_a_clock_tree_of_its_own(self):
+        d = self.design(tile=NAND2.replace("nand2_11x66", "nand2h_11x66"))
+        with tempfile.TemporaryDirectory() as td:
+            f = self.flow(d, td)
+            placed = self.step(f, "sasic_place", variants=[{"seed": 1, "effort": 20}])
+            clock = self.step(f, "sasic_clock", placed)
+            m = clock.metrics
+            self.assertEqual((m["sasic_clock_sinks"], m["sasic_clock_buffers"], m["sasic_clock_gates"],
+                              m["sasic_clock_levels"], m["sasic_clock_blocks_on"]), (30, 10, 10, 4, 1))
+            self.assertTrue(1 <= m["sasic_clock_tiles_on"] <= 9)
+            self.assertLessEqual(m["sasic_clock_buffers_on"], 10)
+            with open(clock.outputs["sasic"]["def"]) as fh:
+                text = fh.read()
+            # the tree's nets are clock nets, and each tile's gate is on a tie cell: high where the clock runs
+            self.assertEqual(text.count(" + USE CLOCK ;"), 1 + 20 - (9 - m["sasic_clock_tiles_on"]))
+            high = len(re.findall(r"- tie_hi_T\dY\d__R5_CB1R [^;]*__R5_N2R_0 B ", text))
+            self.assertEqual(high, m["sasic_clock_tiles_on"])
+            # the tree is a choice of the step: the fabric's by default here, or one built for the design
+            same = self.step(f, "sasic_clock_fabric", placed, [{"tree": "fabric"}], fn="sasic_clock")
+            self.assertEqual(same.metrics["sasic_clock_gates"], 10)
+            built = self.step(f, "sasic_clock_built", placed, [{"tree": "built", "fanout": 4}], fn="sasic_clock")
+            self.assertNotIn("sasic_clock_gates", built.metrics)
+            self.assertEqual((built.metrics["sasic_clock_sinks"], built.metrics["sasic_clock_levels"]), (30, 2))
+            with open(built.outputs["sasic"]["def"]) as fh:
+                self.assertNotIn(" + USE CLOCK ;", fh.read())
+        self.assertEqual(self.params.DECLARED["sasic_clock"]["tree"].choices, ("fabric", "built"))
+        with self.assertRaisesRegex(ValueError, "sasic_clock.tree"):
+            self.params.check("sasic_clock", {"tree": "h"})
+        # a fabric without a tree of its own cannot be asked for it
+        with tempfile.TemporaryDirectory() as td:
+            f = self.flow(self.design(), td)
+            placed = self.step(f, "sasic_place", variants=[{"effort": 0}])
+            with self.assertRaises(self.StepFailed):
+                self.step(f, "sasic_clock", placed, [{"tree": "fabric"}])
+            self.assertRegex(f.attempts[-1].error, "describes no clock tree of its own")
 
     def test_tie_and_power_are_the_design_files(self):
         d = self.design(tie=False, power=False)

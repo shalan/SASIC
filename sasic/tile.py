@@ -124,6 +124,25 @@ class Power:
 
 
 @dataclass(frozen=True)
+class Gate:
+    """A cell of the tile that lets the clock through or holds it: a two-input gate, by its name in the tile."""
+    cell: str
+    clock: str  # the input the clock is on
+    enable: str  # the input a tie cell holds high (the clock runs) or low
+    out: str
+
+
+@dataclass(frozen=True)
+class ClockTree:
+    """A clock tree that is part of the fabric (fixedclock.py): the cells of a tile it is made of."""
+    trunk: str  # the clock buffer the tree's upper levels use, in the tiles where a level has a buffer
+    leaf: str  # the clock buffer that drives the tile's own cells
+    leaf_gate: Gate  # in front of the leaf buffer
+    block_gate: Gate  # in front of the trunk buffer of a block of tiles
+    block: int  # tiles a side of a gated block, at most
+
+
+@dataclass(frozen=True)
 class Slot:
     """One cell of the tile: its name inside the tile, its type and where its lower left corner sits."""
     name: str
@@ -148,6 +167,7 @@ class Tile:
     celltypes: dict[str, CellType]
     slots: tuple[Slot, ...]
     power: Power | None = None  # the power grid, when the description has one
+    clock_tree: ClockTree | None = None  # the fabric's own clock tree, when the description has one
 
     def ring_margin(self) -> tuple[int, int] | None:
         """The margin, in sites and rows, that the rings need around the cells; None without rings."""
@@ -301,6 +321,49 @@ def _power(doc, path: str, dbu: int, tile_w: int, tile_h: int) -> Power | None:
                  _names(pins, "ground", "power.pins.", path), rail_layer, rail_width, vertical, horizontal, ring)
 
 
+def _clock_tree(doc, path: str, celltypes: dict[str, CellType], slots: list[Slot]) -> ClockTree | None:
+    """The clock_tree section, checked against the tile's cells; None when the description has none."""
+    node = doc.get("clock_tree")
+    if node is None:
+        return None
+    if not isinstance(node, dict):
+        raise TileError(f"{path}: clock_tree must be a mapping")
+    by_name = {s.name: celltypes[s.type] for s in slots}
+
+    def buffer(key):
+        name = str(_need(node, key, "clock_tree.", path))
+        ct = by_name.get(name)
+        if ct is None:
+            raise TileError(f"{path}: clock_tree.{key} names {name}, which is not a cell of the tile")
+        if ct.role != "clock" or sorted(ct.pins.values()) != ["input", "output"]:
+            raise TileError(f"{path}: clock_tree.{key} needs a clock cell with one input and one output, and "
+                            f"{name} is a {ct.name}")
+        return name
+
+    def gate(key):
+        d = _need(node, key, "clock_tree.", path, dict)
+        where = f"clock_tree.{key}."
+        name = str(_need(d, "cell", where, path))
+        ct = by_name.get(name)
+        if ct is None:
+            raise TileError(f"{path}: {where}cell names {name}, which is not a cell of the tile")
+        clock, enable = str(_need(d, "clock", where, path)), str(_need(d, "enable", where, path))
+        if ct.role != "logic" or sorted(ct.inputs) != sorted({clock, enable}) or len(ct.outputs) != 1:
+            raise TileError(f"{path}: {where}cell needs a logic cell with the two inputs {clock} and {enable} "
+                            f"and one output, and {name} is a {ct.name}")
+        return Gate(name, clock, enable, ct.outputs[0])
+
+    trunk, leaf = buffer("trunk"), buffer("leaf")
+    leaf_gate, block_gate = gate("leaf_gate"), gate("block_gate")
+    if trunk == leaf or leaf_gate.cell == block_gate.cell:
+        raise TileError(f"{path}: clock_tree gives one cell two jobs "
+                        f"({trunk if trunk == leaf else leaf_gate.cell})")
+    block = _need(node, "block", "clock_tree.", path, int)
+    if isinstance(block, bool) or block < 2:
+        raise TileError(f"{path}: clock_tree.block must be a whole number of at least 2, not {block!r}")
+    return ClockTree(trunk, leaf, leaf_gate, block_gate, block)
+
+
 def _stand_in(ct: CellType, other: str, celltypes: dict[str, CellType], path: str) -> None:
     """TileError unless ct, wired as its stands_in says, has every pin of the other type and no input left open"""
     where = f"cell_definitions.{ct.name}.stands_in.{other}"
@@ -436,4 +499,5 @@ def load_tile(path: str) -> Tile:
                 technology=str(info.get("technology", "")), site_name=str(info.get("site_name", DEFAULT_SITE)),
                 dbu=units, site_w=site_w, site_h=site_h, width=width, height=height, cols=cols, rows=rows,
                 celltypes=celltypes, slots=tuple(slots),
-                power=_power(doc, path, units, width * site_w, height * site_h))
+                power=_power(doc, path, units, width * site_w, height * site_h),
+                clock_tree=_clock_tree(doc, path, celltypes, slots))

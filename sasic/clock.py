@@ -28,6 +28,7 @@ import json
 from dataclasses import dataclass
 
 from .fabric import Fabric
+from .fixedclock import PIN
 from .hungarian import assign
 from .netlist import Netlist
 from .pins import Pin
@@ -72,11 +73,17 @@ class Layout:
     """Where things are, for the tree builder: the centre and role of every fabric cell, and the pins."""
     cells: dict[str, _Spot]
     pins: dict[str, Pin]
+    fabric: Fabric | None = None
+
+    @property
+    def fixed(self) -> bool:
+        """whether the fabric has a clock tree of its own (fixedclock.py)"""
+        return self.fabric is not None and self.fabric.clock_plan is not None
 
 
 def layout(fabric: Fabric, pins: list[Pin]) -> Layout:
     return Layout({name: _Spot(*centre(fabric, c), c.role) for name, c in fabric.cells.items()},
-                  {p.name: p for p in pins})
+                  {p.name: p for p in pins}, fabric)
 
 
 def clock_spec(pins: list[Pin], **limits) -> ClockSpec:
@@ -96,6 +103,71 @@ def clock_sinks(netlist: Netlist, spec: ClockSpec) -> list[str]:
         if (None, spec.root) in terms:
             return sorted({inst for inst, _ in terms if inst is not None})
     return []
+
+
+def fixed_tree(fabric: Fabric, netlist: Netlist, pl: dict[str, str], spec: ClockSpec) -> Tree:
+    """The fabric's own clock tree with this design on it: every buffer and gate of the tree, whether the
+    design's clock runs through it or not, and each cell on the clock under the leaf buffer of its tile.
+
+    A design with nothing on the clock gets a tree of the pin alone, as from build_clock."""
+    plan = fabric.clock_plan
+    sinks = clock_sinks(netlist, spec)
+    if not sinks:
+        return Tree([("r", "root", None)], [])
+    ids = {PIN: "r"}
+    nodes = [("r", "root", None)]
+    for k, c in enumerate(c for c in plan.drives if c != PIN):
+        ids[c] = f"b{k}"
+        nodes.append((ids[c], "buf", c))
+    edges = [(ids[d], ids[x]) for d, loads in plan.drives.items() for x in loads]
+    for k, s in enumerate(sinks):
+        at = fabric.cells[pl[s]]
+        nodes.append((f"s{k}", "sink", s))
+        edges.append((ids[plan.leaf[at.tx, at.ty]], f"s{k}"))
+    return Tree(nodes, edges)
+
+
+def is_fabric_tree(fabric: Fabric, tree: Tree) -> bool:
+    """Whether a tree is the fabric's own and not one built for the design: it goes through a gate. (A tree of
+    the pin alone, of a design with nothing on the clock, is the same either way.)"""
+    gates = fabric.clock_plan.gates if fabric.clock_plan else {}
+    return any(kind == "buf" and ref in gates for _, kind, ref in tree.nodes)
+
+
+def running(tree: Tree) -> set[str]:
+    """The buffers and gates of a tree, by fabric cell, that have a cell on the clock somewhere under them."""
+    kind = {i: (k, r) for i, k, r in tree.nodes}
+    parent = {c: p for p, c in tree.edges}
+    out = set()
+    for i, (k, _) in kind.items():
+        at = parent.get(i) if k == "sink" else None
+        while at is not None and kind[at][0] == "buf" and kind[at][1] not in out:
+            out.add(kind[at][1])
+            at = parent.get(at)
+    return out
+
+
+def enables(fabric: Fabric, tree: Tree) -> dict[tuple[str, str], str]:
+    """The level each gate of the fabric's clock tree is to be held at, as (gate, enable pin) -> hi or lo: hi
+    where a cell on the clock is under the gate, and lo everywhere under a tree built for the design, which
+    uses no gate. Empty for a fabric without a clock tree of its own."""
+    plan = fabric.clock_plan
+    if plan is None:
+        return {}
+    on = running(tree)
+    return {(g, pins.enable): "hi" if g in on else "lo" for g, pins in plan.gates.items()}
+
+
+def fixed_use(fabric: Fabric, tree: Tree) -> dict[str, int]:
+    """How much of the fabric's own clock tree a design's clock runs through: its buffers and gates, the tiles
+    (leaf gates) and the blocks (the other gates) in all, and of each how many the clock runs in."""
+    plan = fabric.clock_plan
+    on = running(tree)
+    leaf = {g for g in plan.gates if fabric.cells[g].slot == fabric.tile.clock_tree.leaf_gate.cell}
+    return {"buffers": len(plan.buffers), "gates": len(plan.gates), "levels": plan.levels,
+            "tiles": len(leaf), "tiles_on": len(leaf & on),
+            "blocks": len(plan.gates) - len(leaf), "blocks_on": len((set(plan.gates) - leaf) & on),
+            "buffers_on": len(set(plan.buffers) & on)}
 
 
 def buffer_pins(fabric: Fabric) -> dict[str, tuple[str, str]]:
@@ -204,7 +276,10 @@ def _bottom_up(points, F):
 
 
 def _clock_cells(lay):
-    return sorted(nm for nm, c in lay.cells.items() if c.role == "clock")
+    """the cells a tree built for a design may put a buffer on: the clock cells, less the gates of the
+    fabric's own tree, which are no buffers"""
+    gates = lay.fabric.clock_plan.gates if lay.fixed else {}
+    return sorted(nm for nm, c in lay.cells.items() if c.role == "clock" and nm not in gates)
 
 
 def _embed(lay, sinks, points, bufs, top, root_pos, L, cells=None):
@@ -247,12 +322,22 @@ def _embed(lay, sinks, points, bufs, top, root_pos, L, cells=None):
     return Tree(nodes, edges)
 
 
-def build_clock(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpec, refine: bool = True) -> Tree:
+def build_clock(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpec, refine: bool = True,
+                own: bool | None = None) -> Tree:
     """The clock tree of a placed design: both topologies built, embedded and repaired, and the one kept that
     meets the limits best, then is loaded most evenly, then has less wire.
 
+    On a fabric with a clock tree of its own there is nothing to build, and the tree is the fabric's
+    (fixed_tree). ``own`` chooses: True for the fabric's tree, False for one built for the design on the
+    fabric's clock buffers, which leaves the fabric's gates unused; None for the fabric's when it has one.
+
     A design with nothing on the clock gets a tree of the pin alone. ClockError when the fabric has too few clock
-    cells for the tree."""
+    cells for the tree, or has no tree of its own and is asked for it."""
+    if own and not lay.fixed:
+        raise ClockError(f"{lay.fabric.tile.path if lay.fabric else 'the tile'} describes no clock tree of its "
+                         "own (clock_tree): a tree is built for the design")
+    if lay.fixed and own is not False:
+        return fixed_tree(lay.fabric, netlist, pl, spec)
     root_pos = (lay.pins[spec.root].x, lay.pins[spec.root].y)
     sinks = clock_sinks(netlist, spec)
     if not sinks:
@@ -530,13 +615,17 @@ def missed(spec: ClockSpec, m: dict[str, int]) -> list[str]:
 def check_tree(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpec, tree: Tree) -> list[str]:
     """What is wrong with a tree, one line each: it has to be a tree from the pin, with every buffer on a clock
     cell of its own, no driver over the fanout, the same number of buffers before every sink, and for sinks
-    exactly the cells on the clock net. Limits on skew and latency are not checked here, see ``missed``."""
+    exactly the cells on the clock net. Limits on skew and latency are not checked here, see ``missed``.
+
+    A tree that goes through a gate of the fabric's own tree has to be that tree, with each sink under the leaf
+    buffer of its tile: its fanout is the fabric's, and a buffer of it may drive nothing."""
     errs = []
     ids = [i for i, _, _ in tree.nodes]
     if len(set(ids)) != len(ids):
         return ["a node id is repeated"]
     kind = {i: k for i, k, _ in tree.nodes}
     ref = {i: r for i, _, r in tree.nodes}
+    fixed = lay.fixed and is_fabric_tree(lay.fabric, tree)
     roots = [i for i in ids if kind[i] == "root"]
     if roots != ["r"]:
         return [f"expected one root named r, got {roots}"]
@@ -569,11 +658,11 @@ def check_tree(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpe
             if ref[i] in cells:
                 errs.append(f"two buffers on {name}")
             cells.add(ref[i])
-            if not kids[i]:
+            if not kids[i] and not fixed:
                 errs.append(f"{name} drives nothing")
         elif kind[i] == "sink" and kids[i]:
             errs.append(f"{name} is a sink and drives something")
-        if kind[i] in ("root", "buf") and len(kids[i]) > spec.fanout:
+        if kind[i] in ("root", "buf") and len(kids[i]) > spec.fanout and not fixed:
             errs.append(f"{name} drives {len(kids[i])}, over the fanout {spec.fanout}")
     sinks = [ref[i] for i in ids if kind[i] == "sink"]
     if sorted(sinks) != clock_sinks(netlist, spec):
@@ -590,6 +679,12 @@ def check_tree(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpe
         stack.extend((c, b) for c in kids[n])
     if len(depths) > 1:
         errs.append(f"sinks are reached through different numbers of buffers: {sorted(depths)}")
+    if fixed and not errs:
+        want = drives(fixed_tree(lay.fabric, netlist, pl, spec), spec)
+        have = drives(tree, spec)
+        if {d: sorted(x) for d, x in have.items()} != {d: sorted(x) for d, x in want.items()}:
+            errs.append(f"it is not the clock tree of {lay.fabric.name} with every cell on the clock under the "
+                        "leaf buffer of its tile")
     return errs
 
 
@@ -612,7 +707,8 @@ def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree,
 
     The pin's own part keeps the net's name and drives the first buffers; every buffer gets a net of its own,
     named after the clock net and the buffer's fabric cell, from its output to what it drives. A buffer appears
-    in the terms under its fabric cell's name."""
+    in the terms under its fabric cell's name. A gate of the fabric's own tree is cut at like a buffer, from
+    its clock input to its output; a buffer that drives nothing has no net."""
     clock = next((name for name, terms in netlist.nets.items() if (None, spec.root) in terms), None)
     nets = netlist.nets if nets is None else nets
     kids: dict[str, list[str]] = {}
@@ -620,7 +716,12 @@ def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree,
         kids.setdefault(p, []).append(c)
     if clock is None or not kids:
         return dict(nets)
-    pins_of = buffer_pins(fabric)
+    by_type = buffer_pins(fabric)
+    gates = fabric.clock_plan.gates if fabric.clock_plan else {}
+
+    def pins_of(cell):
+        return (gates[cell].clock, gates[cell].out) if cell in gates else by_type[fabric.cells[cell].type]
+
     kind = {i: (k, r) for i, k, r in tree.nodes}
     on_clock: dict[str, list[str]] = {}
     for inst, pin in netlist.nets[clock]:
@@ -631,7 +732,7 @@ def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree,
         out = []
         for c in kids.get(i, ()):
             k, r = kind[c]
-            out += [(r, pins_of[fabric.cells[r].type][0])] if k == "buf" else [(r, pin) for pin in on_clock[r]]
+            out += [(r, pins_of(r)[0])] if k == "buf" else [(r, pin) for pin in on_clock[r]]
         return out
 
     taken = set(nets) | set(netlist.ports)
@@ -639,13 +740,13 @@ def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree,
     for i, (k, r) in kind.items():
         if k == "root":
             cut[clock] = [t for t in netlist.nets[clock] if t[0] is None] + loads(i)
-        elif k == "buf":
+        elif k == "buf" and kids.get(i):
             name, n = f"{clock}_{r}", 0
             while name in taken:
                 n += 1
                 name = f"{clock}_{r}_{n}"
             taken.add(name)
-            cut[name] = [(r, pins_of[fabric.cells[r].type][1])] + loads(i)
+            cut[name] = [(r, pins_of(r)[1])] + loads(i)
     out = {}
     for name, terms in nets.items():
         if name == clock:

@@ -166,6 +166,30 @@ power:
 
 Section 1.4 describes it.
 
+#### The clock tree
+
+A tile may give some of its cells to a clock tree that is part of the fabric, the same in every design.
+`nand2h_11x66` does; the other tiles leave the section out, and a tree is built for each design.
+
+```yaml
+clock_tree:
+  trunk: R0_CB
+  leaf: R5_CB
+  leaf_gate:  { cell: R5_N2R_0, clock: A, enable: B }
+  block_gate: { cell: R0_N2L_0, clock: A, enable: B }
+  block: 8
+```
+
+| Key | Meaning |
+|-----|---------|
+| `trunk` | The clock buffer the tree's upper levels use, in the tiles where a level has a buffer |
+| `leaf` | The clock buffer that drives the tile's own cells |
+| `leaf_gate` | A two-input logic cell in front of the leaf buffer: the clock on one input, a tie cell of the tile on the other |
+| `block_gate` | The same in front of the trunk buffer of a block of tiles |
+| `block` | Tiles a side of the largest block one gate holds still |
+
+The cells are named as in the tile (`template_name`). Section 4.8 describes the tree.
+
 #### The tile
 
 Each tile is 66 sites wide and 11 rows high. Every cell is listed with the site of its left edge and its row:
@@ -1162,6 +1186,155 @@ power rings, the default seed and effort) with repair and ties in:
 A fanout of 16 is the default: it uses the fewest buffers and gives the least latency, and its skew is close to
 the smaller fanouts' or below. Designs with many more flip-flops than these have not been measured.
 
+#### A clock tree that is part of the fabric
+
+The tree above is made for one design. `nand2h_11x66` is `nand2_11x66` with a `clock_tree` section (section
+1.1): the same cells in the same places, with both clock buffers of every tile and one or two of its NAND gates
+given to a tree that is laid out from the size of the fabric and nothing else. Every design that uses it has
+the same tree, and decides one thing: where in it the clock runs. A design may also leave it unused and have a
+tree built for it, as on the other tiles (`--tree`, below).
+
+**The tree.** On 32 × 32 tiles:
+
+```
+clk pin, in the middle of the south edge
+ └ T16Y0, T16Y8             two buffers up the middle column
+   └ T16Y16                 the root, in the middle of the fabric
+     └ T8Y16, T24Y16        left and right of it                       ┐ an H
+       └ 4 buffers          the middle of each quarter (16 x 16 tiles) ┘
+         └ 8 buffers        left and right of each                     ┐ an H
+           └ 16 gates, each with a buffer     a block of 8 x 8 tiles   ┘
+             └ 64 buffers                     4 x 4 tiles
+               └ 256 buffers                  2 x 2 tiles
+                 └ 1,024 gates, each with a buffer     a tile and its flip-flops
+```
+
+It takes 1,377 of the fabric's 2,048 clock buffers and 1,040 of its 67,584 NAND gates, and there are 12 cells
+in a row between the pin and a flip-flop, wherever the flip-flop is. For a fabric of any size
+(`sasic/fixedclock.py`):
+
+- The fabric is halved along both sides, level by level, until no block is more than three tiles a side. Each
+  level has a buffer in the middle tile of each of its blocks, driven from the block it is a part of, and every
+  block goes through the same number of levels.
+- Where a level's blocks are more than `block` tiles a side, a buffer drives two more, left and right, and each
+  of those the buffers above and below it, instead of four a quarter of a block away.
+- The first level with blocks of `block` tiles a side or fewer has a gate in front of each of its buffers; a
+  fabric no larger than that has one, in front of the root. Every tile has a gate in front of its leaf buffer.
+- Buffers of the root's column, `block` tiles apart, repeat the clock from the pin at the edge to the root.
+- A buffer is the trunk buffer of the tile it is meant for, or of the nearest tile whose trunk buffer is free
+  (on 7 × 7 tiles the root and a buffer of the last level are both meant for the middle tile, and the second
+  is one tile to its left).
+
+`sasic fabric` says how much of the fabric the tree takes, and no cell of a design is placed on its gates: a
+design has 65 of a tile's 66 NAND gates, and 64 in a tile with a block's gate.
+
+**The gates.** A gate is a NAND gate with the clock on one input and a tie cell of its own tile on the other.
+Held high, it passes the clock on, inverted; held low, its output stays high and nothing behind it switches.
+Every path has two gates, so the clock at a flip-flop is the clock at the pin and not its inverse. A tile's gate
+is held high when the design has a cell on the clock in that tile, a block's when one of its tiles does. A
+design changes two things in the tree and nothing else: the level each gate is held at, and which of its own
+cells each tile's leaf buffer drives. The enables are nets like the design's others: `sasic def --tie` writes
+them (section 4.10), to a tie cell and never to a rail.
+
+**The commands** are the same:
+
+```bash
+sasic clock fabric/nand2h_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
+    -o output/arith.clock.json
+```
+
+```
+sasic_top on nand2h_11x66_10x10: clock clk to 11 cells through the fabric's tree (124 buffers and 104 gates, 8 in a row): it runs in 4 of the 100 tiles and 1 of the 4 gated blocks, through 9 buffers, wire 7.01 mm, latency 439.6 um, skew 22.4 um -> output/arith.clock.json
+```
+
+The design is the one synthesized for `nand2_11x66`: the two tiles have the same cells. `--fanout` does not
+shape the fabric's tree, and the limits are still compared with the lengths. The file has the form above and holds the
+whole tree, with each cell on the clock under the leaf buffer of its tile; `sasic def` refuses a file whose tree
+is not the fabric's. In the DEF each buffer and each gate that drives something has its net, named as above,
+and the tree's nets are marked as clock nets, so that a router gives them the clock's layers in every design:
+
+```
+- clk ( PIN clk ) ( T5Y0__R0_CB A ) + USE CLOCK ;
+- clk_T7Y5__R0_CB ( T7Y5__R0_CB X ) ( T7Y2__R0_N2L_0 A ) ( T7Y7__R0_N2L_0 A ) + USE CLOCK ;
+- clk_T7Y7__R0_N2L_0 ( T7Y7__R0_N2L_0 Y ) ( T7Y7__R0_CB A ) + USE CLOCK ;
+- tie_hi_T7Y7__R0_CB1R ( T7Y7__R0_CB1R HI ) ( T7Y7__R0_N2L_0 B ) ... ;
+- tie_lo_T2Y2__R0_CB1R ( T2Y2__R0_CB1R LO ) ( T2Y2__R0_N2L_0 B ) ... ;
+```
+
+`sasic draw --clock` draws the part of the tree the clock runs in, and the rest of it fainter.
+
+**The choice.** On this fabric `sasic clock` takes `--tree fabric` (the default) or `--tree built`. `built`
+builds a tree for the design as on the other tiles, on the fabric's clock buffers, with `--fanout` and the
+limits as described above; the fabric's gates stay out of it, their inputs held low, and the placer still
+keeps the design off them, so one placement serves both and only `sasic clock` and what follows it is run
+again. The nets `sasic def` then writes are, net for net, the ones `nand2_11x66` gets for the same placement.
+`--tree fabric` on a tile without a tree of its own is an error. In SiPath it is the parameter `tree` of
+`sasic_clock`. Arith on 10 × 10 tiles, one placement, measured as in the table below:
+
+| | `--tree fabric` | `--tree built` |
+|---|---:|---:|
+| Clock buffers the clock runs through | 9 of 124, and 5 of 104 gates | 1 |
+| Clock latency (ns) | 1.270 – 1.307 | 0.185 |
+| Skew (ps) | 37 | 0.5 |
+| Clock network at 50 MHz (mW) | 0.113 | 0.009 |
+| Hold slack as placed (ns) | 0.218 | 0.360 |
+| Routed wire (mm), violations | 58.4, none | 54.1, none |
+
+The choice is a design's for as long as the tree's wires are routed with the design (see "Not done" below).
+
+**Measured.** OpenROAD, typical corner, a 20 ns clock propagated through the tree, wire resistance and
+capacitance from a global route with the tree's nets on metal 3 to metal 5; `nand2h_11x66` with power rings,
+repair and ties in. The first three rows are runs of the flow in SiPath (section 5.4) to a detailed route with
+no violations; the last is a netlist of 8,192 flip-flops, which puts one on every flip-flop of the fabric, and
+is not routed.
+
+| Design | Fabric | Flip-flops | Tiles with the clock | Blocks | Clock latency (ns) | Skew (ps) | Clock network at 50 MHz (mW) |
+|--------|--------|-----------:|---------------------:|-------:|-------------------:|----------:|-----------------------------:|
+| arith  | 10 × 10 |    11 |     4 of 100   | 1 of 4   | 1.270 – 1.307 | 37 |  0.11 |
+| 6502   | 16 × 16 |   143 |    63 of 256   | 4 of 4   | 1.609 – 1.683 | 75 |  1.12 |
+| arith  | 32 × 32 |    11 |     7 of 1,024 | 1 of 16  | 2.628 – 2.656 | 28 |  0.42 |
+| 8,192 flip-flops | 32 × 32 | 8,192 | 1,024 of 1,024 | 16 of 16 | 2.654 – 2.707 | 53 | 11.16 |
+
+With every flip-flop on the clock the tree's buffers take 10.0 mW (3.2 in the trunk, 6.8 at the leaves), its
+gates 1.2 mW and the flip-flops' clock inputs 21.1 mW. Estimated from the placement instead of a global route,
+the latency of the last row is 2.4886 to 2.4888 ns: the tree is balanced by construction to 0.2 ps, and the
+skew measured is what the routing of its wires adds. No pin of the tree is over its limit of slew or
+capacitance in any row.
+
+**Against a tree built for the design.** The 6502 on 16 × 16 tiles, the same seed, on both tiles:
+
+| | `nand2_11x66`, a tree for the design | `nand2h_11x66`, the fabric's tree |
+|---|---:|---:|
+| Clock buffers the clock runs through | 9, in 1 level | 107 of 344, and 67 of 260 gates |
+| Clock latency (ns) | 0.218 – 0.290 | 1.609 – 1.683 |
+| Skew (ps) | 71 | 75 |
+| Clock network at 50 MHz (mW) | 0.12 | 1.12 |
+| Hold slack as placed (ns) | 0.413 | −0.612, at 9 endpoints |
+| Hold slack after `sasic hold` (ns) | nothing to pad | 0.056, with 27 buffers |
+| Setup slack (ns) | 7.93 | 7.35 |
+| Routed wire (mm), violations | 198.3, none | 212.0, none |
+
+The slacks are SiPath's, as in section 5.4; the latency, skew and power are measured as in the table before.
+
+The fabric's tree costs a small design latency and power, and does not give it less skew: the clock crosses
+the whole fabric whatever the design, and the part of the tree before the block gates always runs. What it
+gives is a tree that does not depend on the design.
+
+**What follows from the latency.** The clock reaches the flip-flops 1.3 to 2.7 ns after it reaches the pin,
+and an input that changes soon after the clock edge at the pins then fails hold at the flip-flop it feeds. With
+2 ns of input delay, arith on 32 × 32 tiles has 22 such endpoints, at up to −1.62 ns. `sasic hold` pads them
+(section 4.11): with eight buffers an endpoint at most, its default, three are left at up to −0.10 ns; with
+`--max-buffers 12` (`max_buffers: 12` on `sasic_hold`) all 22 are padded, with 259 buffers, the worst hold
+slack is 0.70 ns, and the route ends with no violations. A design on this fabric should expect to pad its
+inputs, or be given input delays that allow for the latency.
+
+**Not done.** The tree's cells and connections are fixed; its wires are still routed with each design, so
+the skew is a little different from one design to the next. Routing them once, as part of the fabric, is the
+step that would make the skew the fabric's too. The figures are for the typical corner, from global-route
+estimates and not from extracted wires, and without on-chip variation. Antenna violations are not repaired, as
+everywhere on a fixed fabric: the route of arith on 32 × 32 tiles ends with 21, and 12 of them are on nets of
+the tree, at the outputs of the buffers of the 8 × 8 blocks.
+
 ### 4.9 Fanout Repair
 
 A driver with too many loads switches slowly: the transition at its output misses the library's slew limit, and
@@ -1493,11 +1666,16 @@ without a placement, `sasic_hold` without a load before it, `sasic_route` withou
 | Step | What it runs | Parameters | Attempt kept |
 |------|--------------|------------|--------------|
 | `sasic_place` | `sasic place` | `seed`, `effort`, `seconds` | shortest wirelength |
-| `sasic_clock` | `sasic clock` | `fanout`, `max_skew`, `max_latency`, `buffer_delay` | least skew, then least wire |
+| `sasic_clock` | `sasic clock` | `fanout`, `max_skew`, `max_latency`, `buffer_delay`, `tree` | least skew, then least wire |
 | `sasic_repair` | `sasic repair` | `max_fanout` | fewest nets left over the limit, then fewest buffers |
 | `sasic_load` | OpenROAD: reads the fabric, times it | `hold_margin` | - |
 | `sasic_hold` | `sasic hold` | `per_buffer`, `margin`, `max_buffers` | fewest endpoints left, then fewest buffers |
 | `sasic_route` | OpenROAD: global and detailed routing | `adjustment`, `min_layer_adjustment`, `detailed`, `iters`, `max_drc`, `max_antenna` | fewest violations, then setup slack |
+
+On a fabric with a clock tree of its own (section 4.8) `sasic_clock` builds nothing: it reports the tree
+(`sasic_clock_buffers`, `sasic_clock_gates`, `sasic_clock_levels`) and where the clock runs in it
+(`sasic_clock_tiles_on`, `sasic_clock_blocks_on`, `sasic_clock_buffers_on`). With `tree: built` it builds one
+for the design there too, and `variants: [{tree: fabric}, {tree: built}]` runs both.
 
 The lengths (`max_skew`, `max_latency`, `buffer_delay`) are in microns, the times in ns. The defaults are the
 commands' own; each parameter is described where its step is declared, in `sasic/sipath_plugin.py`.
@@ -1860,6 +2038,7 @@ designs/
   synth/                synthesis output: <design>_<tile>_mapped.json, .v, .blif (not in git)
 fabric/
   nand2_11x66.yaml      the NAND2-only tile; nand2_11x66.lib lists its cell types for synthesis
+  nand2h_11x66.yaml     nand2_11x66 with a clock tree that is part of the fabric (section 4.8)
   fabric_11x66.yaml     the mixed-gate tile; fabric_11x66.lib
 tech/
   sky130_fd_sc_hd.tlef, sky130_fd_sc_hd.lef, sky130_fd_sc_hd__tt_025C_1v80.lib

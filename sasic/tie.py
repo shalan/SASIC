@@ -63,10 +63,13 @@ def far_constants(fabric: Fabric, pl: dict[str, str], nets: dict[str, list[Term]
 
 
 def tie_nets(fabric: Fabric, netlist: Netlist, pl: dict[str, str], nets: dict[str, list[Term]],
-             fanout: int = TIE_FANOUT) -> dict[str, list[Term]]:
+             fanout: int = TIE_FANOUT, levels: dict[tuple[str, str], str] | None = None) -> dict[str, list[Term]]:
     """The nets with every open input tied: new nets from free tie outputs, named ``tie_<level>_<tie cell>``, come
     after the others, and a constant net of the design that took spare inputs of its tile has them at its end.
     A constant net loses its loads in other tiles than its tie cell: they are tied in their own (far_constants).
+
+    levels, when given, are inputs to hold at another level than the tile description's, as (fabric cell, pin)
+    -> hi or lo: the enables of the fabric's clock tree (clock.enables).
 
     A cell of the design is named by its instance, any other by its fabric cell. TieError when a tile's tie cells
     cannot hold all its open inputs."""
@@ -75,7 +78,8 @@ def tie_nets(fabric: Fabric, netlist: Netlist, pl: dict[str, str], nets: dict[st
     moved = {(net, term): level for net, term, level in far_constants(fabric, pl, nets)}
     if moved:
         nets = {net: [t for t in terms if (net, t) not in moved] for net, terms in nets.items()}
-    level_of = {(pl.get(cell, cell), pin): level for (_, (cell, pin)), level in moved.items()}
+    level_of = dict(levels or {})
+    level_of.update({(pl.get(cell, cell), pin): level for (_, (cell, pin)), level in moved.items()})
     todo = [(name, pin, level_of.get((name, pin), level)) for name, pin, level in open_inputs(fabric, pl, nets)]
     inst_of = {slot: inst for inst, slot in pl.items()}
     # tie outputs already on a net: (fabric cell, level) -> the net

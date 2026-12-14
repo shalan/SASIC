@@ -4,7 +4,7 @@ A structured ASIC fabric and synthesis flow targeting the SkyWater SKY130 HD sta
 
 ## Fabrics
 
-Three fabric tile definitions are included, all using the Sky130 HD standard cell library on a 32x32 tile grid (1,024 tiles).
+Four fabric tile definitions are included, all using the Sky130 HD standard cell library on a 32x32 tile grid (1,024 tiles).
 
 ### `nand2_11x66` — NAND2-Only (default)
 
@@ -49,6 +49,25 @@ Infrastructure: as nand2_11x66, with `decap_4` only.
 
 By their cells, the designs need 0.90 of the tiles they need of `nand2_11x66` (geometric mean over the 15;
 0.72 for `arith` to 0.98 for `aes_128`): see [which tile](#which-tile) below.
+
+### `nand2h_11x66` — NAND2, with a clock tree of its own
+
+`nand2_11x66`, cell for cell, with a clock tree that is part of the fabric: an H-tree from the middle of the
+fabric to every tile, made of the tile's two clock buffers and one of its NAND gates (two in the tiles where a
+block of 8 × 8 tiles is gated). Every design has the same tree. A design decides only where the clock runs:
+the gate of a tile, and of a block, lets the clock through where the design has a flip-flop, and holds it
+still elsewhere, by a tie cell of its own tile. On 32 × 32 tiles the tree is 1,377 clock buffers and 1,040
+gates, with 12 cells between the clock pin and any flip-flop.
+
+A design is synthesized for `nand2_11x66` (the cells are the same) and has 65 NAND gates a tile instead of 66.
+With every one of the 8,192 flip-flops on the clock, the clock arrives after 2.65 to 2.71 ns with 53 ps of
+skew (typical corner, global-route estimate), and the tree takes 11 mW at 50 MHz; a design in a corner of the
+fabric switches a fraction of it. The tree costs a small design latency, hold margin at its inputs and power
+against a tree built for it: the flow guide, section 4.8, has the tree, the measurements and the comparison.
+The tree's cells and connections are fixed; its wires are still routed with each design.
+
+A design on this tile can also leave the fabric's tree unused: `sasic clock --tree built` builds a tree for the
+design on the same placement, as on `nand2_11x66` (`--tree fabric` is the default).
 
 ### `fabric_11x66` — Mixed-Gate
 
@@ -140,6 +159,7 @@ sasic/
     nand2_11x66.lib       Liberty timing library (5 cells)
     nand2b_11x66.yaml     NAND2 tile with the smaller flip-flop
     nand2b_11x66.lib      Liberty timing library (5 cells)
+    nand2h_11x66.yaml     nand2_11x66 with a clock tree that is part of the fabric (synthesize for nand2_11x66)
   tech/
     sky130_fd_sc_hd__tt_025C_1v80.lib   Full SKY130 HD Liberty (TT corner)
     sky130_fd_sc_hd.lef                  LEF physical data
@@ -222,6 +242,8 @@ sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
   --cols 10 --rows 10 -o output/arith.place.json
 
 # The clock tree: which of the fabric's clock buffers to use, and what each drives
+# (on fabric/nand2h_11x66.yaml the tree is the fabric's own, and this works out where the clock runs in it;
+#  --tree built builds one for the design there instead)
 sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
   -o output/arith.clock.json
 
