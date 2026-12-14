@@ -54,18 +54,22 @@ By their cells, the designs need 0.90 of the tiles they need of `nand2_11x66` (g
 
 `nand2_11x66`, cell for cell, with a clock tree that is part of the fabric: an H-tree from the middle of the
 fabric to every tile, made of the tile's two clock buffers and one of its NAND gates (two in the tiles where a
-block of 8 × 8 tiles is gated). Every design has the same tree. A design decides only where the clock runs:
-the gate of a tile, and of a block, lets the clock through where the design has a flip-flop, and holds it
-still elsewhere, by a tie cell of its own tile. On 32 × 32 tiles the tree is 1,377 clock buffers and 1,040
-gates, with 12 cells between the clock pin and any flip-flop.
+block of 8 × 8 tiles is gated). The tree goes all the way: each tile's leaf buffer is wired to the clock
+inputs of all eight flip-flops of the tile, whether a design uses them or not. Every design has the same
+tree. A design decides only where the clock runs: the gate of a tile, and of a block, lets the clock through
+where the design has a flip-flop, and holds it still elsewhere, by a tie cell of its own tile. On 32 × 32
+tiles the tree is 1,377 clock buffers and 1,040 gates, with 12 cells between the clock pin and any flip-flop.
 
 A design is synthesized for `nand2_11x66` (the cells are the same) and has 65 NAND gates a tile instead of 66.
-With every one of the 8,192 flip-flops on the clock, the clock arrives after 2.65 to 2.71 ns with 53 ps of
-skew (typical corner, global-route estimate), and the tree takes 11 mW at 50 MHz; a design in a corner of the
-fabric switches a fraction of it. The tree costs a small design latency, hold margin at its inputs and power
-against a tree built for it: the flow guide, section 4.8, has the tree, the measurements and the comparison.
+Every flip-flop is clocked by the clock pin: a design that clocks one from anything else, or uses the clock
+as data, is refused, and so is `sasic clock --tree built`. With every one of the 8,192 flip-flops on the
+clock, the clock arrives after 2.53 to 2.57 ns with 41 ps of skew (typical corner, extracted wires), and the
+tree takes 10.5 mW at 50 MHz; a design in a corner of the fabric switches a fraction of it. In a tile the
+clock runs in, all eight flip-flops are clocked: the 6502 uses 143 and clocks 504. The tree costs a small
+design latency, hold margin at its inputs and power against a tree built for it: the flow guide, section 4.8,
+has the tree, the measurements and the comparison.
 
-The tree's wires can be the fabric's too. They are routed once, on the fabric with no design on it, and kept
+The tree's wires are the fabric's too. They are routed once, on the fabric with no design on it, and kept
 in a file; every design on that fabric then has the same metal, and a routed design is checked against it:
 
 ```bash
@@ -76,12 +80,14 @@ sasic tree fabric/nand2h_11x66.yaml --cols 10 --rows 10 --rings output/tree.rout
 sasic tree fabric/nand2h_11x66.yaml --cols 10 --rows 10 --rings output/arith.routed.def --same-as output/tree.wires.def
 ```
 
-On 32 × 32 tiles that is 1,394 nets, 53 mm of wire and 8,764 vias, routed in under two minutes with no
-violation. What a tile's leaf buffer drives is still routed with the design. In SiPath the flow
+On 32 × 32 tiles that is 2,418 nets, 122 mm of wire and 28,445 vias, routed with no violation, and all of
+the clock's wires but the ties that hold the gates. With the leaves the fabric's, the clock skew of a small
+design is the trunk's alone: 3 ps for arith on 10 × 10 tiles, where it was 41 ps with the leaves routed with
+the design. In SiPath the flow
 `examples/sipath/tree.yaml` routes the tree, and `tree_wires` in a design file gives a design its wires.
 
-A design on this tile can also leave the fabric's tree unused: `sasic clock --tree built` builds a tree for the
-design on the same placement, as on `nand2_11x66` (`--tree fabric` is the default).
+A design that needs a tree of its own, a second clock or a gated one goes on `nand2_11x66`: on this tile the
+flip-flops are the tree's. (`sasic clock --tree built` is for a tile whose `clock_tree` has no `loads`.)
 
 ### `fabric_11x66` — Mixed-Gate
 
@@ -257,8 +263,8 @@ sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
   --cols 10 --rows 10 -o output/arith.place.json
 
 # The clock tree: which of the fabric's clock buffers to use, and what each drives
-# (on fabric/nand2h_11x66.yaml the tree is the fabric's own, and this works out where the clock runs in it;
-#  --tree built builds one for the design there instead)
+# (on fabric/nand2h_11x66.yaml the tree is the fabric's own, down to the flip-flops, and this works out
+#  where the clock runs in it)
 sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
   -o output/arith.clock.json
 

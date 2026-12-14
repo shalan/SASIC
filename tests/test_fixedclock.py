@@ -19,6 +19,7 @@ from sasic.vlogout import placed_verilog
 
 from test_netlist import random_design
 from test_tile import HERE, NAND2, write
+from tiles import unwired
 
 NAND2H = os.path.join(HERE, "..", "fabric", "nand2h_11x66.yaml")
 
@@ -39,8 +40,13 @@ class TileTest(unittest.TestCase):
     def test_the_tile_with_a_clock_tree(self):
         t = load_tile(NAND2H)
         self.assertEqual(t.problems(), [])
+        flops = ("R0_DFR", "R1_DFL", "R3_DFL", "R3_DFR", "R7_DFL", "R7_DFR", "R10_DFL", "R10_DFR")
         self.assertEqual(t.clock_tree, ClockTree("R0_CB", "R5_CB", Gate("R5_N2R_0", "A", "B", "Y"),
-                                                 Gate("R0_N2L_0", "A", "B", "Y"), 8))
+                                                 Gate("R0_N2L_0", "A", "B", "Y"), 8, tuple((c, "CLK") for c in flops)))
+        self.assertEqual({s.name for s in t.slots if s.type.endswith("dfbbp_1")}, set(flops))
+        # without loads the leaf buffers drive what each design has on the clock
+        self.assertEqual(load_tile(unwired()).clock_tree,
+                         ClockTree("R0_CB", "R5_CB", Gate("R5_N2R_0", "A", "B", "Y"), Gate("R0_N2L_0", "A", "B", "Y"), 8))
         # the cells and their places are those of the tile it is made from
         self.assertEqual(t.slots, load_tile(NAND2).slots)
         self.assertIsNone(load_tile(NAND2).clock_tree)
@@ -65,6 +71,17 @@ class TileTest(unittest.TestCase):
              r"clock_tree\.block_gate must be a mapping"),
             ("  block: 8", "  block: 1", r"clock_tree\.block must be a whole number of at least 2, not 1"),
             ("  block: 8", "  block: eight", r"clock_tree\.block must be a whole number, not 'eight'"),
+            ("loads: { sky130_fd_sc_hd__dfbbp_1: CLK }", "loads: sky130_fd_sc_hd__dfbbp_1",
+             r"clock_tree\.loads must be a mapping of cell types to their clock inputs"),
+            ("loads: { sky130_fd_sc_hd__dfbbp_1: CLK }", "loads: { sky130_fd_sc_hd__dfbbp_1: CK }",
+             r"clock_tree\.loads\.sky130_fd_sc_hd__dfbbp_1 needs a logic cell type of the tile and one of its inputs, "
+             r"not 'CK'"),
+            ("loads: { sky130_fd_sc_hd__dfbbp_1: CLK }", "loads: { sky130_fd_sc_hd__dfbbp_1: Q }",
+             r"clock_tree\.loads\.sky130_fd_sc_hd__dfbbp_1 needs a logic cell type of the tile and one of its inputs"),
+            ("loads: { sky130_fd_sc_hd__dfbbp_1: CLK }", "loads: { sky130_fd_sc_hd__clkbuf_4: A }",
+             r"clock_tree\.loads\.sky130_fd_sc_hd__clkbuf_4 needs a logic cell type of the tile"),
+            ("loads: { sky130_fd_sc_hd__dfbbp_1: CLK }", "loads: { sky130_fd_sc_hd__dfrtp_1: CLK }",
+             r"clock_tree\.loads\.sky130_fd_sc_hd__dfrtp_1 needs a logic cell type of the tile"),
         ]
         for old, new, message in cases:
             self.assertEqual(text.count(old), 1, old)
@@ -147,9 +164,11 @@ class PlanTest(unittest.TestCase):
 
 
 class FlowTest(unittest.TestCase):
+    """A design on the tree whose leaf buffers drive what the design has on the clock."""
+
     @classmethod
     def setUpClass(cls):
-        cls.f = build_fabric(load_tile(NAND2H), 12, 12)
+        cls.f = build_fabric(load_tile(unwired()), 12, 12)
         cls.pins = pin_plan(cls.f.die_w, cls.f.die_h)
         cls.lay = layout(cls.f, cls.pins)
         cls.n = load_netlist(random_design(100, flops=40))

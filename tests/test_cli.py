@@ -22,6 +22,7 @@ from sasic.vlogout import tree_verilog
 
 from test_netlist import P, module, random_design, save
 from test_tile import NAND2, SMALL, write
+from tiles import unwired
 from test_treewires import fake_route
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -248,7 +249,7 @@ class CliTest(unittest.TestCase):
 
     def test_a_fabric_with_a_clock_tree_of_its_own(self):
         design = random_design(60, flops=30)
-        tile = "fabric/nand2h_11x66.yaml"
+        tile = unwired()  # the tree whose leaf buffers drive what the design has on the clock
         with tempfile.TemporaryDirectory() as d:
             placement, clock, out_def, svg = (os.path.join(d, x) for x in ("p.json", "c.json", "p.def", "p.svg"))
             rc, out, err = sasic("check", tile)
@@ -268,7 +269,7 @@ class CliTest(unittest.TestCase):
                                   r"the 1 gated block, through \d+ buffers, wire \d+\.\d\d mm, latency \d+\.\d um, "
                                   r"skew \d+\.\d um -> " + re.escape(clock))
             on = int(re.search(r"it runs in (\d+) of", out).group(1))
-            t, n = load_tile(os.path.join(os.path.dirname(NAND2), "nand2h_11x66.yaml")), load_netlist(design)
+            t, n = load_tile(tile), load_netlist(design)
             f, _, pl = read_placement(placement, t, n)
             self.assertEqual(on, len({(f.cells[c].tx, f.cells[c].ty) for i, c in pl.items()
                                       if n.cells[i].endswith("dfbbp_1")}))
@@ -314,9 +315,63 @@ class CliTest(unittest.TestCase):
             rc, out, err = sasic("clock", plain, design, placement, "--tree", "built", "-o", again)
             self.assertEqual((rc, err), (0, ""))
 
-    def test_the_fabrics_clock_tree_routed_once(self):
+    def test_a_fabric_whose_flip_flops_are_wired_to_its_clock_tree(self):
         design = random_design(60, flops=30)
         tile, size = "fabric/nand2h_11x66.yaml", ("--cols", "3", "--rows", "3")
+        with tempfile.TemporaryDirectory() as d:
+            bare, routed, kept, placement, clock, out_def, svg = (
+                os.path.join(d, x) for x in ("f.def", "r.def", "w.def", "p.json", "c.json", "p.def", "p.svg"))
+            rc, out, err = sasic("check", tile)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r", gated blocks of 8 tiles a side, 8 clock inputs of a tile wired to its leaf "
+                                  r"buffer\)\n$")
+            # the tree has a net for each leaf buffer too: nine more than on the tile without the wiring
+            rc, out, err = sasic("fabric", tile, *size, "--tree", "-o", bare)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r", a clock tree of 10 buffers and 10 gates on 21 nets, every input tied -> ")
+            with open(bare) as fh, open(routed, "w") as out_fh:
+                out_fh.write(fake_route(fh.read()))
+            rc, out, err = sasic("tree", tile, *size, routed, "-o", kept)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"^nand2h_11x66_3x3: the 21 nets of its clock tree as ")
+
+            sasic("place", tile, design, *size, "--effort", "20", "-o", placement)
+            rc, out, err = sasic("clock", tile, design, placement, "-o", clock)
+            self.assertEqual((rc, err), (0, ""))
+            m = re.search(r"it runs in (\d) of the 9 tiles and 1 of the 1 gated block, through \d+ buffers, and clocks "
+                          r"(\d+) of the fabric's 72 flip-flops, (\d+) of them not the design's, wire ", out)
+            on, clocked, idle = (int(v) for v in m.groups())
+            self.assertEqual((clocked, idle), (8 * on, 8 * on - 30))
+            # no tree is built for a design on this tile
+            rc, out, err = sasic("clock", tile, design, placement, "--tree", "built", "-o", os.path.join(d, "c2.json"))
+            self.assertEqual((rc, out), (1, ""))
+            self.assertRegex(err, r"^sasic: \S*nand2h_11x66\.yaml wires the clock inputs of its flip-flops to its own "
+                                  r"clock tree \(clock_tree\.loads\): no other tree can be built for a design\n$")
+
+            rc, out, err = sasic("def", tile, design, placement, "--clock", clock, "--tie", "--tree-wires", kept,
+                                 "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"the wires of the fabric's clock tree on 21 nets \(31\.5 um of wire, 21 vias\), ")
+            with open(out_def) as fh:
+                text = fh.read()
+            self.assertEqual(text.count("+ FIXED met1"), 21)
+            self.assertNotIn(" + USE CLOCK ;", text)  # every net of the clock has its wires
+            self.assertEqual(text.count(" CLK )"), 72)
+            # the routed design has its own names on the flip-flops it uses, and is still found to have the wires
+            with open(routed, "w") as fh:
+                fh.write(fake_route(text))
+            rc, out, err = sasic("tree", tile, *size, routed, "--same-as", kept)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"the 21 nets of its clock tree as \S+r\.def has them routed, 31\.5 um of wire, "
+                                  r"21 vias, the same metal as in \S+w\.def\n$")
+            rc, out, err = sasic("draw", tile, design, placement, "--clock", clock, "--tree-wires", kept, "-o", svg)
+            self.assertEqual((rc, err), (0, ""))
+            with open(svg) as fh:
+                self.assertNotIn("<line ", fh.read())
+
+    def test_the_fabrics_clock_tree_routed_once(self):
+        design = random_design(60, flops=30)
+        tile, size = unwired(), ("--cols", "3", "--rows", "3")
         with tempfile.TemporaryDirectory() as d:
             bare, v, routed, kept, placement, clock, out_def, out_v, svg = (
                 os.path.join(d, x) for x in ("f.def", "f.v", "r.def", "w.def", "p.json", "c.json", "p.def", "p.v", "p.svg"))
@@ -325,7 +380,7 @@ class CliTest(unittest.TestCase):
             self.assertEqual((rc, err), (0, ""))
             self.assertRegex(out, r", a clock tree of 10 buffers and 10 gates on 12 nets, every input tied -> \S+f\.def, "
                                   r"its netlist -> \S+f\.v\n$")
-            t = load_tile(os.path.join(os.path.dirname(NAND2), "nand2h_11x66.yaml"))
+            t = load_tile(tile)
             f = build_fabric(t, 3, 3)
             pins = plan(f.die_w, f.die_h)
             with open(bare) as fh:

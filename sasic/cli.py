@@ -75,7 +75,8 @@ def cmd_check(a) -> int:
     if tile.clock_tree:
         t = tile.clock_tree
         tree = (f", a clock tree of its own (trunk buffer {t.trunk}, leaf buffer {t.leaf}, gates {t.leaf_gate.cell} "
-                f"and {t.block_gate.cell}, gated blocks of {t.block} tiles a side)")
+                f"and {t.block_gate.cell}, gated blocks of {t.block} tiles a side"
+                + (f", {_n(len(t.loads), 'clock input')} of a tile wired to its leaf buffer" if t.loads else "") + ")")
     print(f"{tile.name}: {tile.width} sites x {tile.height} rows, {len(tile.slots)} cells ({counts}){grid}{tree}")
     return 0
 
@@ -229,6 +230,9 @@ def cmd_clock(a) -> int:
         through = (f"the fabric's tree ({_n(u['buffers'], 'buffer')} and {_n(u['gates'], 'gate')}, {u['levels']} "
                    f"in a row): it runs in {u['tiles_on']} of the {_n(u['tiles'], 'tile')} and {u['blocks_on']} of "
                    f"the {_n(u['blocks'], 'gated block')}, through {_n(u['buffers_on'], 'buffer')}")
+        if u["wired"]:
+            through += (f", and clocks {u['wired_on']} of the fabric's {_n(u['wired'], 'flip-flop')}, "
+                        f"{u['wired_on'] - u['wired_used']} of them not the design's")
     print(f"{netlist.name} on {fabric.name}: clock {spec.root} to {len(clock_sinks(netlist, spec))} cells through "
           f"{through}, wire {m['wire'] / (1000 * um):.2f} mm, "
           f"latency {m['latency'] / um:.1f} um, skew {m['skew'] / um:.1f} um -> {a.out}")
@@ -429,7 +433,8 @@ def main(argv=None) -> int:
                    help="what a buffer adds to the latency, as a length of wire in microns (default 0)")
     p.add_argument("--tree", choices=("fabric", "built"),
                    help="on a fabric with a clock tree of its own: fabric for that tree, built for one built for "
-                        "the design on the fabric's clock buffers (default: fabric, when the fabric has one)")
+                        "the design on the fabric's clock buffers (default: fabric, when the fabric has one). A "
+                        "tile that wires its flip-flops to its tree (clock_tree.loads) has no built one")
     p.set_defaults(fn=cmd_clock)
 
     p = sub.add_parser("repair", help="repeat the nets with too many loads through spare buffers")

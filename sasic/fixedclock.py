@@ -26,6 +26,10 @@ be held still; on a fabric no larger than that it is the one in front of the roo
 so the clock arrives the way round it left the pin. Which enables are high is the one thing a design decides
 (clock.fixed_tree, clock.enables).
 
+**The leaves.** A leaf buffer drives the cells of its tile that a design has on the clock. With ``loads`` in the
+description it drives the clock input of every flip-flop of its tile instead, in every design and whether the
+design uses the flip-flop or not: the tree then ends at the flip-flops, and nothing of it is a design's.
+
 **The feeder.** The pin is at the fabric's edge and the root in its middle: trunk buffers of the root's
 column, ``block`` tiles apart, repeat the clock on the way.
 
@@ -35,7 +39,7 @@ free, upper levels first.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .tile import Gate, Tile, TileError
 
@@ -52,6 +56,13 @@ class Plan:
     gates: dict[str, Gate]  # each gate of the tree -> its pins
     leaf: dict[tuple[int, int], str]  # tile -> its leaf buffer
     levels: int  # trunk buffers and gates between the pin and a tile's cells, the leaf's two included
+    # a leaf buffer -> the (cell, input) it drives in every design; empty when its loads are each design's
+    loads: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+
+    @property
+    def wired(self) -> dict[tuple[str, str], str]:
+        """every input the tree drives in every design -> its leaf buffer"""
+        return {load: leaf for leaf, loads in self.loads.items() for load in loads}
 
     @property
     def buffers(self) -> list[str]:
@@ -141,4 +152,5 @@ def plan(tile: Tile, cols: int, rows: int) -> Plan | None:
                 todo.append((k + 1, (x, y, cw, ch), src, take(x + cw // 2, y + ch // 2)))
     # feeder, a trunk buffer for each level and one more where a level's branches are long, and the two gates
     stages += last + 1 + sum(long) + 2 + 1
-    return Plan(drives, gates, leaf, stages)
+    loads = {buf: [(cell(x, y, c), pin) for c, pin in ct.loads] for (x, y), buf in leaf.items()} if ct.loads else {}
+    return Plan(drives, gates, leaf, stages, loads)

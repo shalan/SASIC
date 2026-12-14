@@ -30,7 +30,7 @@ cell_definitions:
                                     stands_in: { sky130_fd_sc_hd__inv_2: { A: A, B: hi, Y: Y } } }
   sky130_fd_sc_hd__and2_1:        { width_sites: 5, role: infra, pins: { A: input, B: input, X: output } }
   sky130_fd_sc_hd__clkbuf_4:      { width_sites: 6, role: clock, pins: { A: input, X: output }, tie_off: { A: hi } }
-  # an unused flip-flop is held in reset with its clock low
+  # an unused flip-flop is held in reset; its clock input is the tree's (clock_tree.loads), not tied
   sky130_fd_sc_hd__dfbbp_1:       { width_sites: 26, max_fanout: 8, tie_off: { SET_B: hi },
                                     pins: { CLK: input, D: input, SET_B: input, RESET_B: input, Q: output, Q_N: output } }
   sky130_fd_sc_hd__conb_1:        { width_sites: 3, pins: { HI: hi, LO: lo } }
@@ -56,13 +56,17 @@ power:
 # design decides only which of its gates let the clock through. trunk is the clock buffer the tree's upper
 # levels use, in the tiles where a level has a buffer; leaf is the one that drives the tile's own cells. A
 # gate stands in front of each: the clock on one input, and on the other a tie cell of the tile, high where
-# the clock is to run. block is the largest block of tiles, a side, that one gate holds still.
+# the clock is to run. block is the largest block of tiles, a side, that one gate holds still. loads wires
+# the tree to its ends: the named input of every cell of a type, here the clock input of each of the tile's
+# eight flip-flops, is on the tile's leaf buffer in every design, whether the design uses the flip-flop or
+# not. Without loads a leaf buffer drives what each design has on the clock in its tile.
 clock_tree:
   trunk: R0_CB
   leaf: R5_CB
   leaf_gate:  { cell: R5_N2R_0, clock: A, enable: B }
   block_gate: { cell: R0_N2L_0, clock: A, enable: B }
   block: 8
+  loads: { sky130_fd_sc_hd__dfbbp_1: CLK }
 
 tile_definition:
   dimensions_sites: { width: 66, height: 11 }

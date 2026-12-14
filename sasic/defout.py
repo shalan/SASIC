@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from .clock import ClockSpec, Tree, enables, is_fabric_tree, split_net, trunk_nets
+from .clock import ClockError, ClockSpec, Tree, enables, fixed_nets, is_fabric_tree, split_net, wired_problems
 from .fabric import Fabric
 from .hold import Hold, pad_nets
 from .netlist import Netlist
@@ -87,20 +87,28 @@ def design_nets(fabric: Fabric, netlist: Netlist, pl: dict[str, str], clock: tup
     instance, any other by its fabric cell.
 
     With the wires of the fabric's own clock tree (treewires.py) the tree's nets are there whatever the design:
-    a design with nothing on the clock gets them too, every gate held shut. WiresError when the design's clock
-    does not go through the fabric's tree."""
+    a design with nothing on the clock gets them too, every gate held shut. So it is, with a clock tree, on a
+    fabric whose flip-flops are wired to its tree (clock_tree.loads). WiresError when the design's clock does
+    not go through the fabric's tree, ClockError when it clocks a wired flip-flop another way."""
     nets = apply(netlist.nets, repair) if repair else netlist.nets
     if clock:
-        nets = split_net(fabric, netlist, *clock, nets=nets)
+        nets = split_net(fabric, netlist, *clock, nets=nets, pl=pl)
     still = False
-    if wires is not None:
-        on_pin = next((net for net, terms in nets.items() if (None, wires.pin) in terms), None)
+    plan = fabric.clock_plan
+    pin = wires.pin if wires is not None else clock[0].root if clock and plan and plan.loads else None
+    if pin is not None:
+        errs = wired_problems(fabric, netlist, pl, pin)
+        if errs:
+            raise ClockError(f"{netlist.name} cannot go on {fabric.name}: {errs[0]}"
+                             + (f"; and {len(errs) - 1} more" if len(errs) > 1 else ""))
+        on_pin = next((net for net, terms in nets.items() if (None, pin) in terms), None)
         if on_pin is None or len(nets[on_pin]) == 1:
-            # nothing on the clock: the fabric's metal is there all the same
-            trunk = trunk_nets(fabric, wires.pin, on_pin, taken=set(nets) | set(netlist.ports))
+            # nothing on the clock: the fabric's tree is there all the same
+            trunk = fixed_nets(fabric, pin, on_pin, taken=set(nets) | set(netlist.ports))
             nets = {net: terms for net, terms in nets.items() if net != on_pin} | trunk
             still = True
-        wires.of(nets, netlist.name)
+    if wires is not None:
+        wires.of(nets, netlist.name, pl)
     if hold:
         nets = pad_nets(fabric, nets, hold)
     if not tie:
@@ -179,8 +187,11 @@ def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, 
             raise PlacementError(f"{netlist.name} has a net named {clash[0]}, which is a supply net of the power grid")
         out += def_specialnets(grid)
     spare = unused_pins(spare, nets, netlist.name)
-    fixed = wires.of(nets, netlist.name) if wires else {}
+    fixed = wires.of(nets, netlist.name, pl) if wires else {}
     marked = clock_nets(fabric, nets, clock) if clock and is_fabric_tree(fabric, clock[1]) else set()
+    if wires is None and clock and fabric.clock_plan and fabric.clock_plan.loads:
+        # the fabric's tree is there whole, also under a design with nothing on the clock
+        marked |= set(unrouted(fabric, pins).of(nets, netlist.name, pl))
     marked |= set(fixed)
     out.append(f"NETS {len(nets) + len(spare)} ;")
     for net, terms in nets.items():

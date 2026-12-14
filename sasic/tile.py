@@ -140,6 +140,9 @@ class ClockTree:
     leaf_gate: Gate  # in front of the leaf buffer
     block_gate: Gate  # in front of the trunk buffer of a block of tiles
     block: int  # tiles a side of a gated block, at most
+    # the inputs of the tile's cells that are wired to its leaf buffer in every design, as (cell, pin): the
+    # clock inputs of its flip-flops. None of them when a leaf buffer drives what each design puts on the clock
+    loads: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -361,7 +364,20 @@ def _clock_tree(doc, path: str, celltypes: dict[str, CellType], slots: list[Slot
     block = _need(node, "block", "clock_tree.", path, int)
     if isinstance(block, bool) or block < 2:
         raise TileError(f"{path}: clock_tree.block must be a whole number of at least 2, not {block!r}")
-    return ClockTree(trunk, leaf, leaf_gate, block_gate, block)
+    loads = node.get("loads", {})
+    if not isinstance(loads, dict):
+        raise TileError(f"{path}: clock_tree.loads must be a mapping of cell types to their clock inputs")
+    wired = []
+    for name, pin in loads.items():
+        ct = celltypes.get(str(name))
+        if ct is None or ct.role != "logic" or str(pin) not in ct.inputs:
+            raise TileError(f"{path}: clock_tree.loads.{name} needs a logic cell type of the tile and one of its "
+                            f"inputs, not {pin!r}")
+        cells = [s.name for s in slots if s.type == ct.name and s.name not in (leaf_gate.cell, block_gate.cell)]
+        if not cells:
+            raise TileError(f"{path}: clock_tree.loads.{name}: the tile has no cell of that type")
+        wired += [(c, str(pin)) for c in cells]
+    return ClockTree(trunk, leaf, leaf_gate, block_gate, block, tuple(wired))
 
 
 def _stand_in(ct: CellType, other: str, celltypes: dict[str, CellType], path: str) -> None:

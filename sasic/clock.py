@@ -110,8 +110,13 @@ def fixed_tree(fabric: Fabric, netlist: Netlist, pl: dict[str, str], spec: Clock
     """The fabric's own clock tree with this design on it: every buffer and gate of the tree, whether the
     design's clock runs through it or not, and each cell on the clock under the leaf buffer of its tile.
 
-    A design with nothing on the clock gets a tree of the pin alone, as from build_clock."""
+    A design with nothing on the clock gets a tree of the pin alone, as from build_clock. ClockError when the
+    fabric's flip-flops are wired to its tree and the design clocks one another way (wired_problems)."""
     plan = fabric.clock_plan
+    errs = wired_problems(fabric, netlist, pl, spec.root)
+    if errs:
+        more = f"; and {len(errs) - 3} more" if len(errs) > 3 else ""
+        raise ClockError(f"{netlist.name} cannot go on {fabric.name}: " + "; ".join(errs[:3]) + more)
     sinks = clock_sinks(netlist, spec)
     if not sinks:
         return Tree([("r", "root", None)], [])
@@ -126,6 +131,31 @@ def fixed_tree(fabric: Fabric, netlist: Netlist, pl: dict[str, str], spec: Clock
         nodes.append((f"s{k}", "sink", s))
         edges.append((ids[plan.leaf[at.tx, at.ty]], f"s{k}"))
     return Tree(nodes, edges)
+
+
+def wired_problems(fabric: Fabric, netlist: Netlist, pl: dict[str, str], pin: str) -> list[str]:
+    """What a design asks of the clock that a fabric cannot give once the clock inputs of its flip-flops are
+    wired to its own tree (clock_tree.loads), one line each: a flip-flop clocked by anything but the clock pin,
+    and the clock on an input that is not a flip-flop's clock input. None on any other fabric."""
+    plan = fabric.clock_plan
+    if plan is None or not plan.loads:
+        return []
+    wired = plan.wired
+    errs = []
+    for net, terms in netlist.nets.items():
+        on_clock = (None, pin) in terms
+        for inst, p in terms:
+            slot = pl.get(inst) if inst is not None else None
+            if slot is None or on_clock == ((slot, p) in wired):
+                continue
+            if on_clock:
+                if p in fabric.tile.celltypes[fabric.cells[slot].type].inputs:
+                    errs.append(f"{inst} has its input {p} on the clock {pin}, and the fabric's clock tree ends at "
+                                "the clock inputs of its flip-flops")
+            else:
+                errs.append(f"{inst} has its clock input {p} on the net {net}, and on this fabric it is wired to "
+                            f"the clock tree: every flip-flop is clocked by {pin}")
+    return errs
 
 
 def is_fabric_tree(fabric: Fabric, tree: Tree) -> bool:
@@ -161,21 +191,27 @@ def enables(fabric: Fabric, tree: Tree) -> dict[tuple[str, str], str]:
 
 def fixed_use(fabric: Fabric, tree: Tree) -> dict[str, int]:
     """How much of the fabric's own clock tree a design's clock runs through: its buffers and gates, the tiles
-    (leaf gates) and the blocks (the other gates) in all, and of each how many the clock runs in."""
+    (leaf gates) and the blocks (the other gates) in all, and of each how many the clock runs in. And of the
+    inputs wired to the tree (clock_tree.loads): how many there are, how many are in tiles the clock runs in,
+    and how many of those are the design's."""
     plan = fabric.clock_plan
     on = running(tree)
     leaf = {g for g in plan.gates if fabric.cells[g].slot == fabric.tile.clock_tree.leaf_gate.cell}
     return {"buffers": len(plan.buffers), "gates": len(plan.gates), "levels": plan.levels,
             "tiles": len(leaf), "tiles_on": len(leaf & on),
             "blocks": len(plan.gates) - len(leaf), "blocks_on": len((set(plan.gates) - leaf) & on),
-            "buffers_on": len(set(plan.buffers) & on)}
+            "buffers_on": len(set(plan.buffers) & on),
+            "wired": sum(len(x) for x in plan.loads.values()),
+            "wired_on": sum(len(x) for buf, x in plan.loads.items() if buf in on),
+            "wired_used": sum(1 for _, kind, _ in tree.nodes if kind == "sink") if plan.loads else 0}
 
 
-def trunk_nets(fabric: Fabric, pin: str, name: str | None = None,
+def fixed_nets(fabric: Fabric, pin: str, name: str | None = None,
                taken: Iterable[str] = ()) -> dict[str, list[tuple[str | None, str]]]:
     """The nets of the fabric's own clock tree that every design has the same: the one on the clock pin, and the
-    one from each trunk buffer and each gate to what it drives. (A leaf buffer's net is the design's: it goes
-    to the design's cells on the clock.) They are what split_net makes of a design's clock net, here with no
+    one from each trunk buffer and each gate to what it drives. A leaf buffer's net is one of them when the
+    flip-flops are wired to the tree (clock_tree.loads); otherwise it is the design's, and goes to the
+    design's cells on the clock. They are what split_net makes of a design's clock net, here with no
     design: ``<name>`` and ``<name>_<fabric cell>``, ``name`` being the pin's unless given, and the buffers'
     nets kept clear of the names in ``taken``."""
     plan = fabric.clock_plan
@@ -188,14 +224,15 @@ def trunk_nets(fabric: Fabric, pin: str, name: str | None = None,
     taken = set(taken) | {stem}
     out = {}
     for d, loads in plan.drives.items():
-        if not loads:
+        if not loads and d not in plan.loads:
             continue
         net, n = (stem if d == PIN else f"{stem}_{d}"), 0
         while d != PIN and net in taken:
             n += 1
             net = f"{stem}_{d}_{n}"
         taken.add(net)
-        out[net] = [(None, pin) if d == PIN else (d, pins_of(d)[1])] + [(x, pins_of(x)[0]) for x in loads]
+        out[net] = ([(None, pin) if d == PIN else (d, pins_of(d)[1])] + [(x, pins_of(x)[0]) for x in loads]
+                    + plan.loads.get(d, []))
     return out
 
 
@@ -365,6 +402,9 @@ def build_clock(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSp
     if own and not lay.fixed:
         raise ClockError(f"{lay.fabric.tile.path if lay.fabric else 'the tile'} describes no clock tree of its "
                          "own (clock_tree): a tree is built for the design")
+    if lay.fixed and own is False and lay.fabric.clock_plan.loads:
+        raise ClockError(f"{lay.fabric.tile.path} wires the clock inputs of its flip-flops to its own clock tree "
+                         "(clock_tree.loads): no other tree can be built for a design")
     if lay.fixed and own is not False:
         return fixed_tree(lay.fabric, netlist, pl, spec)
     root_pos = (lay.pins[spec.root].x, lay.pins[spec.root].y)
@@ -728,11 +768,14 @@ def drives(tree: Tree, spec: ClockSpec) -> dict[str, list[str]]:
 
 
 def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree,
-              nets: dict[str, list[tuple[str | None, str]]] | None = None) -> dict[str, list[tuple[str | None, str]]]:
+              nets: dict[str, list[tuple[str | None, str]]] | None = None,
+              pl: dict[str, str] | None = None) -> dict[str, list[tuple[str | None, str]]]:
     """The design's nets with the clock net cut at every buffer of the tree.
 
     nets, when given, are the design's nets as something else already changed them (repair.py), with the clock
-    net as the design has it.
+    net as the design has it. The placement is needed on a fabric whose flip-flops are wired to its own tree
+    (clock_tree.loads): there every leaf buffer has its net, to the clock input of each flip-flop of its tile,
+    under the design's name where the design uses the flip-flop and the fabric cell's where it does not.
 
     The pin's own part keeps the net's name and drives the first buffers; every buffer gets a net of its own,
     named after the clock net and the buffer's fabric cell, from its output to what it drives. A buffer appears
@@ -747,6 +790,10 @@ def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree,
         return dict(nets)
     by_type = buffer_pins(fabric)
     gates = fabric.clock_plan.gates if fabric.clock_plan else {}
+    wired = fabric.clock_plan.loads if gates and is_fabric_tree(fabric, tree) else {}
+    if wired and pl is None:
+        raise ValueError("split_net needs the placement on a fabric whose flip-flops are wired to its clock tree")
+    name_of = {slot: inst for inst, slot in pl.items()} if wired else {}
 
     def pins_of(cell):
         return (gates[cell].clock, gates[cell].out) if cell in gates else by_type[fabric.cells[cell].type]
@@ -758,6 +805,8 @@ def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree,
             on_clock.setdefault(inst, []).append(pin)
 
     def loads(i):
+        if kind[i][1] in wired:
+            return [(name_of.get(c, c), pin) for c, pin in wired[kind[i][1]]]
         out = []
         for c in kids.get(i, ()):
             k, r = kind[c]
@@ -769,7 +818,7 @@ def split_net(fabric: Fabric, netlist: Netlist, spec: ClockSpec, tree: Tree,
     for i, (k, r) in kind.items():
         if k == "root":
             cut[clock] = [t for t in netlist.nets[clock] if t[0] is None] + loads(i)
-        elif k == "buf" and kids.get(i):
+        elif k == "buf" and (kids.get(i) or r in wired):
             name, n = f"{clock}_{r}", 0
             while name in taken:
                 n += 1
