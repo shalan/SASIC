@@ -14,13 +14,14 @@ from __future__ import annotations
 import re
 
 from .clock import ClockSpec, Tree
-from .defout import design_nets, placed_names
+from .defout import bare, design_nets, placed_names, unused_pins
 from .fabric import Fabric
 from .hold import Hold
 from .netlist import Netlist
 from .pins import Pin
 from .place import PlacementError
 from .repair import Repair
+from .treewires import Wires, unrouted
 
 PLAIN = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 # plain names that Verilog reads as something else
@@ -41,14 +42,12 @@ def identifier(name: str) -> str:
 
 def placed_verilog(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str],
                    clock: tuple[ClockSpec, Tree] | None = None, repair: Repair | None = None, tie: bool = False,
-                   hold: Hold | None = None) -> str:
-    """The netlist of the fabric with the design on it, for the same clock tree, repair, tie-off and hold
-    padding as the DEF it goes with (see defout.placed_def)."""
+                   hold: Hold | None = None, wires: Wires | None = None) -> str:
+    """The netlist of the fabric with the design on it, for the same clock tree, repair, tie-off, hold padding
+    and wires of the fabric's clock tree as the DEF it goes with (see defout.placed_def)."""
     name_of, _, spare = placed_names(fabric, pins, netlist, pl)
-    nets = design_nets(fabric, netlist, pl, clock, repair, tie, hold)
-    clash = sorted(set(spare) & set(nets))
-    if clash:
-        raise PlacementError(f"{netlist.name}: the net {clash[0]} made for it has the name of a pin of the fabric")
+    nets = design_nets(fabric, netlist, pl, clock, repair, tie, hold, wires)
+    unused_pins(spare, nets, netlist.name)
 
     # a net is called by a port it is on, an input before an output; any other port on it is joined to that one
     direction = {p.name: p.direction for p in pins}
@@ -85,3 +84,8 @@ def placed_verilog(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[s
         out.append(f"  {identifier(cell.type)} {identifier(inst)} ({pins_of});")
     out.append("endmodule")
     return "\n".join(out) + "\n"
+
+
+def tree_verilog(fabric: Fabric, pins: list[Pin], name: str | None = None, tie: bool = True) -> str:
+    """The netlist of the fabric with no design on it and the nets of its own clock tree (see defout.tree_def)."""
+    return placed_verilog(fabric, pins, bare(name or fabric.name), {}, tie=tie, wires=unrouted(fabric, pins))

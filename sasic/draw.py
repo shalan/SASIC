@@ -5,18 +5,22 @@ The picture needs nothing but a browser. Pointing at a cell or a pin shows its n
 free are not drawn one by one: a tile is a grey field and what is used stands out on it. Three colours tell the
 design's cells, the clock tree and the added buffers apart; the legend names them with their counts, and a
 style sheet in the file switches to a dark set when the viewer's system is dark.
+
+With the wires of a fabric's own clock tree (treewires.py) the tree is drawn as it is routed: the wires
+themselves between its buffers and gates, and a straight line only from a leaf buffer to each cell it clocks.
 """
 from __future__ import annotations
 
 from xml.sax.saxutils import escape
 
-from .clock import ClockSpec, Tree, is_fabric_tree, running
+from .clock import ClockSpec, Tree, is_fabric_tree, running, trunk_nets
 from .fabric import Fabric
 from .hold import Hold
 from .netlist import Netlist
 from .pins import Pin
 from .place import centre
 from .repair import Repair
+from .treewires import Wires, shapes
 
 DBU = 1000  # database units a micron
 WIDTH = 900  # of the picture, in pixels
@@ -62,8 +66,9 @@ def _n(n: int, what: str) -> str:
 
 def placement_svg(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str],
                   clock: tuple[ClockSpec, Tree] | None = None, repair: Repair | None = None,
-                  hold: Hold | None = None) -> str:
-    """The picture as SVG text. clock, repair and hold add the clock tree and the buffers each took."""
+                  hold: Hold | None = None, wires: Wires | None = None) -> str:
+    """The picture as SVG text. clock, repair and hold add the clock tree and the buffers each took; wires are
+    those of the fabric's own clock tree, drawn in place of the straight lines between its cells."""
     t = fabric.tile
     s = (WIDTH - 2 * PAD) / fabric.die_w  # pixels a database unit
     height = fabric.die_h * s
@@ -122,6 +127,19 @@ def placement_svg(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[st
     # the clock tree: a line from each driver to what it drives, and its buffers on top
     # of a fabric's own tree, the part this design's clock does not run in is drawn first and fainter
     buffers = still = 0
+    on: set[str] = set()
+    if clock and is_fabric_tree(fabric, clock[1]):
+        on = running(clock[1])
+    if wires is not None:
+        # the wires as routed: the part the clock runs in on top of the rest
+        paths: dict[bool, list[str]] = {False: [], True: []}
+        for terms in trunk_nets(fabric, wires.pin).values():
+            driver = terms[0][0]
+            runs_here = driver in on if driver is not None else bool(on)
+            paths[runs_here] += [f"M{f(X(a[0]))} {f(Y(a[1]))}L{f(X(b[0]))} {f(Y(b[1]))}"
+                                 for kind, _, a, b in shapes(wires.routes[frozenset(terms)]) if kind == "seg"]
+        out += [f'<path class="{cls}" d="{"".join(paths[want])}"/>'
+                for cls, want in (("cst", False), ("ct", True)) if paths[want]]
     if clock:
         spec, tree = clock
         at_pin = {p.name: (p.x, p.y) for p in pins}
@@ -137,8 +155,10 @@ def placement_svg(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[st
         gates = fabric.clock_plan.gates if own else {}
         on = running(tree) if own else set(cell_of.values())
         runs = lambda i: i not in cell_of or cell_of[i] in on
+        routed = wires is not None and own
         for cls, want in (("cst", False), ("ct", True)):
-            lines = [(where[p], where[c]) for p, c in tree.edges if runs(c) == want]
+            lines = [(where[p], where[c]) for p, c in tree.edges if runs(c) == want
+                     and not (routed and c in cell_of)]
             if lines:
                 out.append(f'<g class="{cls}">')
                 out += [f'<line x1="{f(X(x1))}" y1="{f(Y(y1))}" x2="{f(X(x2))}" y2="{f(Y(y2))}"/>'

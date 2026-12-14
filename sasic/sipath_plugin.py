@@ -23,18 +23,25 @@ the endpoints that fail hold; ``sasic_hold`` pads those, and a second load (``st
 ``fn: sasic_load``) reads the padded fabric. ``sasic_route`` routes what a load read. It adds no cell and moves
 none: the fabric is fixed, so it has no timing repair, no antenna diodes and no fill.
 
+A fabric with a clock tree of its own has the tree's wires drawn once, by a flow of its own with no design in
+it, ``sasic_tree``, ``sasic_load``, ``sasic_route``, which leaves them in ``tree_wires.def``. A design file that
+names that file (``extensions.sasic.tree_wires``) gets the same wires: its DEFs have them from ``sasic_clock``
+on, and ``sasic_route`` routes the design's own nets around them and checks afterwards that they are as they
+were.
+
 The steps hand the files on in ``outputs["sasic"]``: the design's netlist and what each step wrote.
 """
 from __future__ import annotations
 
 import os
+import re
 
 from sipath import registry, schema
 from sipath.params import Param
 
 from .clock import (FANOUT, ClockError, build_clock, check_tree, clock_sinks, clock_spec, fixed_use, is_fabric_tree,
                     layout, metrics, missed, read_tree, write_tree)
-from .defout import design_nets, placed_def
+from .defout import design_nets, placed_def, tree_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
 from .hold import MAX_PAD, PER_BUFFER, pad_hold, read_hold, read_slacks, write_hold
 from .netlist import VERILOG, load_netlist
@@ -43,7 +50,8 @@ from .place import MOVES_PER_CELL, anneal, constructive, fit, read_placement, wi
 from .repair import CONSTANT, MAX_FANOUT, buffer_nets, free_buffers, read_repair, write_repair
 from .tie import open_inputs
 from .tile import load_tile
-from .vlogout import placed_verilog
+from .treewires import WiresError, read_wires, routed_tree, spell, wires_def
+from .vlogout import placed_verilog, tree_verilog
 
 registry.register_extension("sasic", {
     "tile": schema.Field("path", "the tile description (YAML): an absolute path, or one from the directory "
@@ -55,6 +63,8 @@ registry.register_extension("sasic", {
     "rings": schema.Field("bool", "make the margin at least what the power grid's rings need (default: false)"),
     "tie": schema.Field("bool", "hold every input nothing drives from a tie cell of its tile (default: true)"),
     "power": schema.Field("bool", "the tile's power grid in the DEF (default: true)"),
+    "tree_wires": schema.Field("path", "the wires of the fabric's own clock tree, as a flow of sasic_tree, sasic_load "
+                                       "and sasic_route left them (tree_wires.def): every design then has them"),
 })
 
 
@@ -88,6 +98,21 @@ def _fabric(ctx, tile):
             raise SasicStepError(f"extensions.sasic.rings: {tile.path} has no power grid with a ring")
         sites, rows = max(sites, need[0]), max(rows, need[1])
     return build_fabric(tile, s.get("cols"), s.get("rows"), margin_sites=sites, margin_rows=rows)
+
+
+def _wires(ctx, fabric, pins):
+    """the wires of the fabric's clock tree the design file names, or None"""
+    path = _settings(ctx).get("tree_wires")
+    if not path:
+        return None
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        raise SasicStepError(f"extensions.sasic.tree_wires: no file {path} (a path that is not absolute is taken "
+                             "from the directory sipath runs in)")
+    try:
+        return read_wires(path, fabric, pins)
+    except WiresError as e:
+        raise SasicStepError(f"extensions.sasic.tree_wires: {e}") from None
 
 
 def _state(ctx) -> dict:
@@ -146,20 +171,32 @@ def _emit(ctx, state: dict, fabric, pins, netlist, pl, clock=None, repair=None, 
     if netlist.name != top:
         raise SasicStepError(f"the design file's top is {top}, the netlist's module is {netlist.name}")
     def_path, v_path = ctx.path(f"{top}.def"), ctx.path(f"{top}.v")
-    with open(def_path, "w") as f:
-        f.write(placed_def(fabric, pins, netlist, pl, clock, repair, tie, power, hold))
-    with open(v_path, "w") as f:
-        f.write(placed_verilog(fabric, pins, netlist, pl, clock, repair, tie, hold))
+    wires = _wires(ctx, fabric, pins)
+    if wires and not clock and clock_sinks(netlist, clock_spec(pins)):
+        wires = None  # the design's clock is not in a tree yet: the fabric's wires come in with sasic_clock
+    try:
+        nets = design_nets(fabric, netlist, pl, clock, repair, hold=hold, wires=wires)
+        with open(def_path, "w") as f:
+            f.write(placed_def(fabric, pins, netlist, pl, clock, repair, tie, power, hold, wires))
+        with open(v_path, "w") as f:
+            f.write(placed_verilog(fabric, pins, netlist, pl, clock, repair, tie, hold, wires))
+    except WiresError as e:
+        raise SasicStepError(f"extensions.sasic.tree_wires: {e}") from None
     grid = fabric.tile.power if power else None
     # the DEF's two supply nets, which the netlist does not have: sasic_load makes them before it reads the DEF
     supplies = [[grid.power_net, "POWER"], [grid.ground_net, "GROUND"]] if grid else []
-    ctx.outputs["sasic"] = dict(state, **{"def": def_path, "verilog": v_path, "supplies": supplies})
+    out = dict(state, **{"def": def_path, "verilog": v_path, "supplies": supplies})
+    out.pop("tree_nets", None)
+    if wires:  # the nets that come with the fabric's wires, which no router is to touch
+        out["tree_nets"] = sorted(wires.of(nets, netlist.name))
+    ctx.outputs["sasic"] = out
     ctx.outputs["checkpoint"] = v_path
     ctx.metrics["sasic_fabric_cells"] = len(fabric.cells)
     ctx.metrics["sasic_design_cells"] = len(pl)
+    if wires:
+        ctx.metrics["sasic_tree_nets"] = len(wires.routes)
     if tie:
-        ctx.metrics["sasic_tied_inputs"] = len(open_inputs(fabric, pl, design_nets(fabric, netlist, pl, clock, repair,
-                                                                                   hold=hold)))
+        ctx.metrics["sasic_tied_inputs"] = len(open_inputs(fabric, pl, nets))
 
 
 def _um(value, tile):
@@ -189,6 +226,12 @@ def sasic_left(m):
     if m.get("sasic_left") is None:
         return None
     return (-m["sasic_left"], -m.get("sasic_buffers", 0))
+
+
+@registry.score
+def sasic_tree_nets(m):
+    """The fabric with its clock tree's nets: one way to write it, so one score."""
+    return None if m.get("sasic_tree_nets") is None else 0
 
 
 @registry.score
@@ -228,6 +271,34 @@ def sasic_place(ctx):
                        sasic_wirelength_start_mm=round(wirelength(fabric, pins, netlist, start) / mm, 3),
                        sasic_stand_ins=len(stand_ins))
     _emit(ctx, {"netlist": path, "placement": out}, fabric, pins, netlist, pl)
+
+
+@registry.step("sasic_tree", tool=True, requires=(), provides={"sasic_placed"}, score="sasic_tree_nets")
+def sasic_tree(ctx):
+    """The fabric with no design on it and the nets of its own clock tree (``sasic fabric --tree``): the first
+    step of the flow that routes the tree once. ``sasic_load`` and ``sasic_route`` after it draw the tree's
+    wires and leave them in ``tree_wires.def``, the file a design names as ``extensions.sasic.tree_wires``."""
+    s = _settings(ctx)
+    tile = _tile(ctx)
+    fabric = _fabric(ctx, tile)
+    pins = plan(fabric.die_w, fabric.die_h)
+    power, top = s.get("power", True), ctx.design.top
+    def_path, v_path = ctx.path(f"{top}.def"), ctx.path(f"{top}.v")
+    try:
+        with open(def_path, "w") as f:
+            f.write(tree_def(fabric, pins, top, power))
+        with open(v_path, "w") as f:
+            f.write(tree_verilog(fabric, pins, top))
+    except WiresError as e:
+        raise SasicStepError(f"sasic_tree: {e}") from None
+    grid = tile.power if power else None
+    supplies = [[grid.power_net, "POWER"], [grid.ground_net, "GROUND"]] if grid else []
+    ctx.outputs["sasic"] = {"def": def_path, "verilog": v_path, "supplies": supplies, "tree_only": True}
+    ctx.outputs["checkpoint"] = v_path
+    cp = fabric.clock_plan
+    ctx.metrics.update(sasic_fabric_cells=len(fabric.cells), sasic_clock_buffers=len(cp.buffers),
+                       sasic_clock_gates=len(cp.gates), sasic_clock_levels=cp.levels,
+                       sasic_tree_nets=sum(1 for loads in cp.drives.values() if loads))
 
 
 @registry.step("sasic_clock", tool=True, requires={"sasic_placed"}, provides={"clock_tree"}, score="sasic_skew",
@@ -367,6 +438,13 @@ foreach __i [[ord::get_db_block] getInsts] {
 }
 list $__shapes $__open"""
 
+# the nets that came in with wires
+WIRED_TCL = """set __o {}
+foreach __net [[ord::get_db_block] getNets] {
+  if {![$__net isSpecial] && [$__net getWire] ne "NULL"} { lappend __o [$__net getName] }
+}
+join $__o "\\n\""""
+
 # every endpoint under the margin, with its hold slack in ns; the worst of an endpoint named twice is kept later
 HOLD_TCL = """::flow_timing_prep
 set __o {}
@@ -408,6 +486,12 @@ def sasic_load(ctx):
             raise RuntimeError(f"the power grid of {state['def']} did not come in whole: {shapes} shapes, "
                                f"{unpowered} supply pins of cells on no net")
         ctx.metrics["sasic_power_shapes"] = shapes
+    # the wires of the fabric's clock tree are in the DEF: they have to be on their nets, and on no other
+    wired, want = set(s.value(WIRED_TCL).split()), {_db_name(n) for n in state.get("tree_nets") or []}
+    if wired != want:
+        raise RuntimeError(f"the wires of the fabric's clock tree did not come in with {state['def']}: "
+                           f"{len(want)} nets have them there, {len(wired & want)} of those here, and "
+                           f"{len(wired - want)} other nets")
     if state.get("clock"):
         s.run("::flow_set_flag flow_post_cts\nset_propagated_clock [all_clocks]")
     margin = ctx.params.get("hold_margin", 0.0)
@@ -422,6 +506,83 @@ def sasic_load(ctx):
         f.writelines(f"{end} {slack:.4f}\n" for end, slack in sorted(worst.items(), key=lambda kv: (kv[1], kv[0])))
     ctx.outputs["sasic_hold_slacks"] = out
     ctx.metrics["sasic_hold_violations"] = len(worst)
+
+
+def _db_name(net: str) -> str:
+    """a net's name as OpenROAD's database has it, read from the DEF: a divider that is part of it escaped"""
+    return net.replace("/", "\\/")
+
+
+def _session_def(ctx, name: str) -> str:
+    """The session's design as a DEF, with wiring that is ``+ FIXED`` spelt ``+ ROUTED``, which is the one
+    spelling SiPath's readers of wiring know."""
+    path = ctx.path(name)
+    ctx.session.run(f"write_def {{{path}}}")
+    with open(path) as f:
+        text = f.read()
+    at = text.index("\nNETS ")
+    return text[:at] + re.sub(r"\+ FIXED (?!\()", "+ ROUTED ", text[at:])
+
+
+def _def_nets(text: str) -> dict[str, str]:
+    """the statement of every net of a DEF OpenROAD wrote, by the name as the DEF spells it"""
+    body = text[text.index("\nNETS "):text.index("\nEND NETS")]
+    return {st.split(None, 2)[1]: st for st in body.split(";")[1:] if len(st.split(None, 2)) > 2}
+
+
+def _hold_wires(ctx, nets: list[str]):
+    """Make the wires of ``nets`` (the fabric's clock tree, as loaded) special wiring for the routers, which
+    take such wires as they are: metal in the way, on nets that are done. Returns what ``_release_wires`` needs
+    to make them plain wires again."""
+    from sipath import analog
+    from sipath import wires as sw
+    s = ctx.session
+    text = _session_def(ctx, "tree_before.def")
+    saved, stmts = sw.parse_def_paths(text), _def_nets(text)
+    spelt = {n: next((k for k in (n, _db_name(n)) if k in saved), None) for n in nets}
+    lost = sorted(n for n, k in spelt.items() if k is None)
+    if lost:
+        raise RuntimeError(f"{len(lost)} nets of the fabric's clock tree have no wires before routing, the first "
+                           f"{lost[0]}")
+    names = sorted({it[1] for k in spelt.values() for p in saved[k]["paths"] for it in p["items"] if it[0] == "via"})
+    flat = s.value(analog.query_via_layers_tcl(names)).split() if names else []
+    vias = {flat[k]: (flat[k + 1], flat[k + 2]) for k in range(0, len(flat), 3)}
+    flat = s.value(analog.layer_widths_tcl(nets[0])).split()
+    widths = {flat[k]: int(flat[k + 1]) for k in range(0, len(flat), 2)}
+    script = []
+    for n, k in spelt.items():
+        ops = analog.def_net_routing(f"\nNETS 1 ;\n{stmts[k]} ;\nEND NETS", k, vias)
+        script.append(analog.swire_tcl(n, ops, widths, vias))
+    s.run("\n".join(script))
+    return {n: saved[k] for n, k in spelt.items()}, vias
+
+
+def _release_wires(ctx, held) -> None:
+    """Undo ``_hold_wires`` after routing, so that extraction, timing and the antenna check see the tree's wires
+    as wires; then check the routed design against the fabric's own file: every net of the tree has to have the
+    metal it has there."""
+    from sipath import wires as sw
+    from sipath.tools.openroad.tcl import q
+    s = ctx.session
+    saved, vias = held
+    script = []
+    for n, info in saved.items():
+        script += [f"set net [::flow_net {q(n)}]", "foreach sw [$net getSWires] { odb::dbSWire_destroy $sw }",
+                   "$net clearSpecial", sw.encoder_tcl(n, info, vias).replace(" ROUTED", " FIXED")]
+    s.run("\n".join(script))
+    path = ctx.path("tree_after.def")
+    s.run(f"write_def {{{path}}}")
+    fabric = _fabric(ctx, _tile(ctx))
+    pins = plan(fabric.die_w, fabric.die_h)
+    try:
+        with open(path) as f:
+            now = routed_tree(f.read(), fabric, pins, path)
+    except WiresError as e:
+        raise RuntimeError(f"after routing, {e}") from None
+    moved = _wires(ctx, fabric, pins).moved(now)
+    if moved:
+        raise RuntimeError(f"{len(moved)} nets of the fabric's clock tree do not have the fabric's wires after "
+                           f"routing, the first the one joining {spell(moved[0])}")
 
 
 @registry.step("sasic_route", requires={"placed"}, provides={"routed"}, score="sasic_violations",
@@ -441,13 +602,24 @@ def sasic_load(ctx):
 def sasic_route(ctx):
     """Global and detailed routing of the fabric as loaded, and nothing else: no timing repair, no antenna
     diodes, no cell added or moved. Signals and clock run on the design's layer range as SiPath sets it (the
-    clock from the PDK's clock layer up)."""
+    clock from the PDK's clock layer up).
+
+    The wires of the fabric's own clock tree, when the fabric loaded has them (``extensions.sasic.tree_wires``),
+    are left as they are: the routers see them as metal in the way, and the step fails if one is not as it was
+    afterwards. After ``sasic_tree`` the step routes the tree alone and writes its wires to ``tree_wires.def``."""
     from sipath.steps import _check_unrouted, _drt_numbers, _global_route, check_antennas
     from sipath.tools.openroad.ops import route as route_ops
     d, s, p = ctx.design, ctx.session, ctx.params
     if int(s.value("llength [[ord::get_db_block] getRows]") or 0) == 0:
         raise SasicStepError("sasic_route has a netlist with no placement: put sasic_load right before it "
                              "(after sasic_hold, load again)")
+    state = _state(ctx)
+    fixed = state.get("tree_nets") or []
+    if _settings(ctx).get("tree_wires") and not fixed:
+        raise SasicStepError("sasic_route: the fabric's clock tree is routed (extensions.sasic.tree_wires) and "
+                             "the fabric loaded does not have its wires: put sasic_clock before the load")
+    held = _hold_wires(ctx, fixed) if fixed else None
+    ctx.metrics["sasic_tree_nets_kept"] = len(fixed)
     route_ops.set_routing_layers(s, d, ctx.pdk)
     layers = list(ctx.pdk.layers)
     span = layers[layers.index(d.min_route_layer):layers.index(d.max_route_layer) + 1]
@@ -460,10 +632,14 @@ def sasic_route(ctx):
     ctx.outputs["sasic_layer_adjustments"] = adj
     _global_route(ctx, route_ops.global_route_digital(ctx.path("congestion.rpt")), "congestion.rpt")
     if not p.get("detailed", True):
+        if held:
+            _release_wires(ctx, held)
         route_ops.global_route_parasitics(s)
         ctx.metrics["routed"] = "global"
         return
     r = route_ops.detailed_route(s, ctx.path("drc.rpt"), p.get("iters", 64))
+    if held:
+        _release_wires(ctx, held)
     nums = _drt_numbers(r.output)
     if "drc" not in nums:
         raise RuntimeError("detailed_route reported no violation count")
@@ -476,3 +652,26 @@ def sasic_route(ctx):
     limit = p.get("max_antenna")
     if limit is not None and ctx.metrics["antenna_violations"] > limit:
         raise RuntimeError(f"{ctx.metrics['antenna_violations']} antenna violations (see antenna.rpt)")
+    if state.get("tree_only"):
+        _keep_tree(ctx)
+
+
+def _keep_tree(ctx) -> None:
+    """after the tree was routed alone: its wires, out of the routed fabric, as the file designs name"""
+    tile = _tile(ctx)
+    fabric = _fabric(ctx, tile)
+    pins = plan(fabric.die_w, fabric.die_h)
+    routed = ctx.path("tree_routed.def")
+    ctx.session.run(f"write_def {{{routed}}}")
+    with open(routed) as f:
+        text = f.read()
+    try:
+        wires = routed_tree(text, fabric, pins, routed)
+    except WiresError as e:
+        raise RuntimeError(str(e)) from None
+    out = ctx.path("tree_wires.def")
+    with open(out, "w") as f:
+        f.write(wires_def(fabric, pins, wires))
+    ctx.outputs["sasic_tree_wires"] = out
+    ctx.metrics.update(sasic_tree_nets=len(wires.routes), sasic_tree_wire_mm=round(wires.length() / (1000 * tile.dbu), 3),
+                       sasic_tree_vias=wires.vias())

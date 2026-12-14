@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from sasic.clock import build_clock, clock_spec, drives, layout, read_tree
-from sasic.defout import _instance, design_nets, fabric_def, placed_def
+from sasic.defout import _instance, design_nets, fabric_def, placed_def, tree_def
 from sasic.draw import placement_svg
 from sasic.fabric import build_fabric
 from sasic.hold import read_hold
@@ -17,9 +17,12 @@ from sasic.place import PlacementError, constructive, read_placement, wirelength
 from sasic.repair import buffer_nets, read_repair
 from sasic.tie import far_constants, open_inputs
 from sasic.tile import load_tile
+from sasic.treewires import read_wires, wires_def
+from sasic.vlogout import tree_verilog
 
 from test_netlist import P, module, random_design, save
 from test_tile import NAND2, SMALL, write
+from test_treewires import fake_route
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 # what a DEF's summary line says of the power grid on a fabric with the default margin
@@ -310,6 +313,103 @@ class CliTest(unittest.TestCase):
                                   r"a tree is built for the design\n$")
             rc, out, err = sasic("clock", plain, design, placement, "--tree", "built", "-o", again)
             self.assertEqual((rc, err), (0, ""))
+
+    def test_the_fabrics_clock_tree_routed_once(self):
+        design = random_design(60, flops=30)
+        tile, size = "fabric/nand2h_11x66.yaml", ("--cols", "3", "--rows", "3")
+        with tempfile.TemporaryDirectory() as d:
+            bare, v, routed, kept, placement, clock, out_def, out_v, svg = (
+                os.path.join(d, x) for x in ("f.def", "f.v", "r.def", "w.def", "p.json", "c.json", "p.def", "p.v", "p.svg"))
+            # the fabric for a router: its tree's nets, every input tied, and the netlist of it
+            rc, out, err = sasic("fabric", tile, *size, "--tree", "-o", bare, "--verilog", v)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r", a clock tree of 10 buffers and 10 gates on 12 nets, every input tied -> \S+f\.def, "
+                                  r"its netlist -> \S+f\.v\n$")
+            t = load_tile(os.path.join(os.path.dirname(NAND2), "nand2h_11x66.yaml"))
+            f = build_fabric(t, 3, 3)
+            pins = plan(f.die_w, f.die_h)
+            with open(bare) as fh:
+                text = fh.read()
+            self.assertEqual(text, tree_def(f, pins))
+            with open(v) as fh:
+                self.assertEqual(fh.read(), tree_verilog(f, pins))
+            rc, out, err = sasic("fabric", tile, *size, "--tree", "--no-tie", "-o", out_def)
+            self.assertRegex(out, r" on 12 nets -> ")
+            rc, out, err = sasic("fabric", tile, *size, "-o", out_def, "--verilog", v)
+            self.assertEqual((rc, out, err), (1, "", "sasic: --verilog writes the netlist of the fabric with its clock "
+                                                     "tree's nets: give --tree too\n"))
+            rc, out, err = sasic("fabric", "fabric/nand2_11x66.yaml", *size, "--tree", "-o", out_def)
+            self.assertEqual((rc, out), (1, ""))
+            self.assertRegex(err, r"nand2_11x66\.yaml describes no clock tree of its own \(clock_tree\): the fabric has "
+                                  r"no tree to route\n$")
+
+            # a router draws the wires, and sasic tree keeps those of the tree
+            with open(routed, "w") as fh:
+                fh.write(fake_route(text))
+            rc, out, err = sasic("tree", tile, *size, routed, "-o", kept)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"^nand2h_11x66_3x3: the 12 nets of its clock tree as \S+r\.def has them routed, "
+                                  r"18\.0 um of wire, 12 vias -> \S+w\.def\n$")
+            wires = read_wires(kept, f, pins)
+            with open(kept) as fh:
+                self.assertEqual(fh.read(), wires_def(f, pins, wires))
+            for args, why in (((*size, bare), r"f\.def: the net clk of the clock tree of nand2h_11x66_3x3 has no wires"),
+                              (("--cols", "4", "--rows", "3", kept), r"w\.def: not a DEF of nand2h_11x66_4x3, whose die"),
+                              ((*size, v), r"f\.v: not a DEF of nand2h_11x66_3x3, whose die")):
+                rc, out, err = sasic("tree", tile, *args, "-o", os.path.join(d, "x.def"))
+                self.assertEqual((rc, out), (1, ""))
+                self.assertRegex(err, "^sasic: .*" + why)
+            rc, out, err = sasic("tree", tile, *size, routed)
+            self.assertEqual((rc, out, err), (1, "", "sasic: nothing to do: -o keeps the tree's wires, --same-as "
+                                                     "compares them with wires kept before\n"))
+            rc, out, err = sasic("fabric", tile, *size, "--tree-wires", kept, "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r" on 12 nets with their wires \(18\.0 um of wire, 12 vias\), every input tied -> ")
+            with open(out_def) as fh:
+                self.assertEqual(fh.read(), tree_def(f, pins, wires=wires))
+
+            # every design on the fabric has them from then on
+            sasic("place", tile, design, *size, "--effort", "20", "-o", placement)
+            sasic("clock", tile, design, placement, "-o", clock)
+            rc, out, err = sasic("def", tile, design, placement, "--clock", clock, "--tie", "--tree-wires", kept,
+                                 "-o", out_def, "--verilog", out_v)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"gates\), the wires of the fabric's clock tree on 12 nets \(18\.0 um of wire, "
+                                  r"12 vias\), \d+ open inputs tied, ")
+            n = load_netlist(design)
+            _, n, pl = read_placement(placement, t, n)
+            tree = read_tree(clock, layout(f, pins), n, pl, pins)
+            with open(out_def) as fh:
+                text = fh.read()
+            self.assertEqual(text, placed_def(f, pins, n, pl, tree, tie=True, wires=wires))
+            self.assertEqual(text.count("+ FIXED met1"), 12)
+            # a routed design is checked against the wires kept: the same metal, or the nets that differ
+            with open(routed, "w") as fh:
+                fh.write(fake_route(text))
+            rc, out, err = sasic("tree", tile, *size, routed, "--same-as", kept)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"has them routed, 18\.0 um of wire, 12 vias, the same metal as in \S+w\.def\n$")
+            with open(routed, "w") as fh:
+                fh.write(fake_route(text).replace("+ FIXED met1 ( 1000 2000 )", "+ FIXED met1 ( 1000 2100 )"))
+            rc, out, err = sasic("tree", tile, *size, routed, "--same-as", kept)
+            self.assertEqual((rc, out), (1, ""))
+            self.assertRegex(err, r"^sasic: \S+r\.def: 1 net of the clock tree of nand2h_11x66_3x3 does not have the "
+                                  r"wires of \S+w\.def, the first the one joining \S+, the pin clk\n$")
+            rc, out, err = sasic("draw", tile, design, placement, "--clock", clock, "--tree-wires", kept, "-o", svg)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"its clock tree, the wires of the fabric's clock tree drawn -> ")
+            with open(svg) as fh:
+                self.assertIn('<path class="ct" d="M', fh.read())
+            # the design's clock has to be in the fabric's tree: not out of any tree, and not in one built for it
+            refused = (r"^sasic: sasic_top does not have the fabric's clock tree as it is routed: no net joins .* has to "
+                       r"go through the fabric's tree \(sasic clock, without --tree built\)\n$")
+            rc, out, err = sasic("def", tile, design, placement, "--tree-wires", kept, "-o", out_def)
+            self.assertEqual((rc, out), (1, ""))
+            self.assertRegex(err, refused)
+            sasic("clock", tile, design, placement, "--tree", "built", "-o", clock)
+            rc, out, err = sasic("def", tile, design, placement, "--clock", clock, "--tree-wires", kept, "-o", out_def)
+            self.assertEqual((rc, out), (1, ""))
+            self.assertRegex(err, refused)
 
     def test_clock_then_def(self):
         design = random_design(60, flops=30)

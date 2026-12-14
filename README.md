@@ -64,7 +64,21 @@ With every one of the 8,192 flip-flops on the clock, the clock arrives after 2.6
 skew (typical corner, global-route estimate), and the tree takes 11 mW at 50 MHz; a design in a corner of the
 fabric switches a fraction of it. The tree costs a small design latency, hold margin at its inputs and power
 against a tree built for it: the flow guide, section 4.8, has the tree, the measurements and the comparison.
-The tree's cells and connections are fixed; its wires are still routed with each design.
+
+The tree's wires can be the fabric's too. They are routed once, on the fabric with no design on it, and kept
+in a file; every design on that fabric then has the same metal, and a routed design is checked against it:
+
+```bash
+sasic fabric fabric/nand2h_11x66.yaml --cols 10 --rows 10 --rings --tree --verilog output/tree.v -o output/tree.def
+# route output/tree.def, then keep the tree's wires
+sasic tree fabric/nand2h_11x66.yaml --cols 10 --rows 10 --rings output/tree.routed.def -o output/tree.wires.def
+# a design's DEF with them (sasic def ... --tree-wires output/tree.wires.def), and the check after its route
+sasic tree fabric/nand2h_11x66.yaml --cols 10 --rows 10 --rings output/arith.routed.def --same-as output/tree.wires.def
+```
+
+On 32 × 32 tiles that is 1,394 nets, 53 mm of wire and 8,764 vias, routed in under two minutes with no
+violation. What a tile's leaf buffer drives is still routed with the design. In SiPath the flow
+`examples/sipath/tree.yaml` routes the tree, and `tree_wires` in a design file gives a design its wires.
 
 A design on this tile can also leave the fabric's tree unused: `sasic clock --tree built` builds a tree for the
 design on the same placement, as on `nand2_11x66` (`--tree fabric` is the default).
@@ -150,7 +164,8 @@ sasic/
     synth/            Synthesis output (mapped .json and .v netlists; not in git)
   sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, power grid, placement,
                         clock tree, repair, hold padding, tie-off, DEF, pictures
-  examples/sipath/      A design file that runs the flow in SiPath (`sasic/sipath_plugin.py`), and its constraints
+  examples/sipath/      Design files that run the flow in SiPath (`sasic/sipath_plugin.py`): a design, and the
+                        clock tree of nand2h_11x66 routed once; their constraints
   tests/                Unit tests (`python -m unittest discover -s tests`)
   fabric/
     fabric_11x66.yaml     Mixed-gate tile layout definition
