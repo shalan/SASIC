@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from dataclasses import replace
 
-from sasic.clock import build_clock, clock_spec, layout, split_net, trunk_nets
+from sasic.clock import (ClockError, Tree, build_clock, clock_sinks, clock_spec, fixed_nets, fixed_use, layout,
+                         read_tree, split_net, write_tree)
 from sasic.defout import design_nets, placed_def, tree_def
 from sasic.draw import placement_svg
 from sasic.fabric import build_fabric
@@ -15,8 +16,9 @@ from sasic.tile import load_tile
 from sasic.treewires import Wires, WiresError, geometry, read_wires, routed_tree, shapes, unrouted, wires_def
 from sasic.vlogout import placed_verilog, tree_verilog
 
-from test_netlist import random_design
+from test_netlist import P, module, random_design, save
 from test_tile import HERE, NAND2
+from tiles import unwired
 
 NAND2H = os.path.join(HERE, "..", "fabric", "nand2h_11x66.yaml")
 
@@ -48,14 +50,14 @@ def statements(text: str) -> dict[str, str]:
 class WiresTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.f = build_fabric(load_tile(NAND2H), 12, 12)
+        cls.f = build_fabric(load_tile(unwired()), 12, 12)
         cls.pins = pin_plan(cls.f.die_w, cls.f.die_h)
         cls.lay = layout(cls.f, cls.pins)
         cls.n = load_netlist(random_design(100, flops=40))
         cls.pl = constructive(cls.f, cls.pins, cls.n)
         cls.spec = clock_spec(cls.pins)
         cls.tree = build_clock(cls.lay, cls.n, cls.pl, cls.spec)
-        cls.trunk = trunk_nets(cls.f, "clk")
+        cls.trunk = fixed_nets(cls.f, "clk")
         cls.routed = fake_route(tree_def(cls.f, cls.pins))
         cls.wires = routed_tree(cls.routed, cls.f, cls.pins)
 
@@ -74,7 +76,7 @@ class WiresTest(unittest.TestCase):
         self.assertEqual({n for n in cut if n.startswith("clk")} - set(self.trunk),
                          {n for n in cut if n.endswith("__R5_CB")})
         # under another name, and clear of names that are taken
-        other = trunk_nets(self.f, "clk", "ck", taken={f"ck_{gate}"})
+        other = fixed_nets(self.f, "clk", "ck", taken={f"ck_{gate}"})
         self.assertEqual(other["ck"], self.trunk["clk"])
         self.assertEqual(other[f"ck_{gate}_1"], self.trunk[f"clk_{gate}"])
 
@@ -158,7 +160,7 @@ class WiresTest(unittest.TestCase):
 
     def test_wires_that_are_not_the_fabrics_are_refused(self):
         text = wires_def(self.f, self.pins, self.wires)
-        other = build_fabric(load_tile(NAND2H), 12, 12, margin_sites=20)
+        other = build_fabric(load_tile(unwired()), 12, 12, margin_sites=20)
         with self.assertRaisesRegex(WiresError, rf"w\.def: not a DEF of {other.name}, whose die is {other.die_w} by"):
             routed_tree(text, other, pin_plan(other.die_w, other.die_h), "w.def")
         with self.assertRaisesRegex(WiresError, "the net clk of the clock tree of .* has no wires"):
@@ -240,6 +242,162 @@ class WiresTest(unittest.TestCase):
         pl = constructive(self.f, self.pins, n)
         svg = placement_svg(self.f, self.pins, n, pl, wires=self.wires)
         self.assertEqual((svg.count('<path class="cst"'), svg.count('<path class="ct"')), (1, 0))
+
+
+def clocked(*flops, gates=()):
+    """A small design: flip-flops f0.., each given as the net on its clock input (2 is the clock pin's, 3 the
+    reset's, 4 an input's), and NAND gates g0.., each as the nets on its two inputs."""
+    cells, bit = [], 10
+    for k, ck in enumerate(flops):
+        cells.append((f"f{k}", P + "dfbbp_1", {"CLK": [ck], "D": [4], "RESET_B": [3], "Q": [bit]}))
+        bit += 1
+    for k, (a, b) in enumerate(gates):
+        cells.append((f"g{k}", P + "nand2_2", {"A": [a], "B": [b], "Y": [bit]}))
+        bit += 1
+    ports = [("clk", "input", [2]), ("rst_n", "input", [3]), ("in_0", "input", [4]), ("out_0", "output", [bit - 1])]
+    return load_netlist(save({"modules": {"sasic_top": module(ports, cells)}}))
+
+
+class WiredTest(unittest.TestCase):
+    """The tile as it is: the clock input of every flip-flop is on its tile's leaf buffer, in every design."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.f = build_fabric(load_tile(NAND2H), 6, 6)
+        cls.plan = cls.f.clock_plan
+        cls.pins = pin_plan(cls.f.die_w, cls.f.die_h)
+        cls.lay = layout(cls.f, cls.pins)
+        cls.n = load_netlist(random_design(60, flops=20))
+        cls.pl = constructive(cls.f, cls.pins, cls.n)
+        cls.spec = clock_spec(cls.pins)
+        cls.tree = build_clock(cls.lay, cls.n, cls.pl, cls.spec)
+        cls.fixed = fixed_nets(cls.f, "clk")
+        cls.wires = routed_tree(fake_route(tree_def(cls.f, cls.pins)), cls.f, cls.pins)
+        cls.name_of = {slot: inst for inst, slot in cls.pl.items()}
+
+    def test_the_tree_ends_at_the_flip_flops(self):
+        p = self.plan
+        self.assertEqual(len(p.loads), 36)
+        self.assertEqual(len(p.wired), 8 * 36)
+        for (x, y), leaf in p.leaf.items():
+            loads = p.loads[leaf]
+            self.assertEqual(len(loads), 8)
+            for cell, pin in loads:
+                c = self.f.cells[cell]
+                self.assertEqual((c.tx, c.ty, c.type, pin), (x, y, "sky130_fd_sc_hd__dfbbp_1", "CLK"))
+            self.assertEqual(self.fixed[f"clk_{leaf}"], [(leaf, "X")] + loads)
+        # every buffer and every gate has its net now: nothing of the tree is left to a design
+        self.assertEqual(len(self.fixed), 1 + len(p.buffers) + len(p.gates))
+        self.assertEqual(set(self.wires.routes), {frozenset(t) for t in self.fixed.values()})
+        # and the fabric a router is given has no clock input tied
+        text = tree_def(self.f, self.pins)
+        self.assertEqual(text.count(" CLK )"), 8 * 36)
+        ties = [st for net, st in statements(text).items() if net.startswith("tie_")]
+        self.assertTrue(ties)
+        self.assertFalse(any(" CLK )" in st for st in ties))
+
+    def test_a_design_on_it(self):
+        clock = (self.spec, self.tree)
+        nets = design_nets(self.f, self.n, self.pl, clock, tie=True)
+        on = {(self.f.cells[self.pl[s]].tx, self.f.cells[self.pl[s]].ty) for s in clock_sinks(self.n, self.spec)}
+        for (x, y), leaf in self.plan.leaf.items():
+            # the eight flip-flops of the tile, under the design's names where it uses them
+            self.assertEqual(nets[f"clk_{leaf}"],
+                             [(leaf, "X")] + [(self.name_of.get(c, c), pin) for c, pin in self.plan.loads[leaf]])
+        where = {t: net for net, terms in nets.items() for t in terms}
+        for gate in self.plan.gates:
+            c = self.f.cells[gate]
+            if c.slot == "R5_N2R_0":
+                self.assertRegex(where[gate, "B"], "^tie_hi_" if (c.tx, c.ty) in on else "^tie_lo_")
+        use = fixed_use(self.f, self.tree)
+        self.assertEqual((use["wired"], use["wired_on"], use["wired_used"]), (288, 8 * len(on), 20))
+        self.assertLess(use["wired_used"], use["wired_on"])
+        # the tree file names the design's cells alone, and is read back
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "clock.json")
+            write_tree(path, self.n, self.spec, self.tree)
+            spec, back = read_tree(path, self.lay, self.n, self.pl, self.pins)
+            self.assertEqual(design_nets(self.f, self.n, self.pl, (spec, back), tie=True), nets)
+        # the netlist says the same
+        v = placed_verilog(self.f, self.pins, self.n, self.pl, clock, tie=True)
+        leaf = self.plan.leaf[0, 0]
+        self.assertEqual(v.count(f".CLK(clk_{leaf})"), 8)
+
+    def test_a_design_has_the_fabrics_wires_to_its_flip_flops(self):
+        clock = (self.spec, self.tree)
+        plain = placed_def(self.f, self.pins, self.n, self.pl, clock, tie=True)
+        text = placed_def(self.f, self.pins, self.n, self.pl, clock, tie=True, wires=self.wires)
+        self.assertEqual(text.count("+ FIXED met1"), len(self.fixed))
+        self.assertEqual(re.sub(r"\n  \+ FIXED [^;]*?(?= ;)", "", text), plain)
+        # no net of the clock is left to a router
+        self.assertEqual(text.count("+ USE CLOCK ;"), 0)
+        self.assertEqual(plain.count("+ USE CLOCK ;"), len(self.fixed))
+        # a routed design names its own cells on the leaf buffers' nets, and they are found by where they are
+        routed = fake_route(text)
+        self.assertIn("$g$", "".join(st for net, st in statements(routed).items() if net.endswith("__R5_CB")))
+        back = routed_tree(routed, self.f, self.pins)
+        self.assertEqual(self.wires.moved(back), [])
+        self.assertEqual(back.routes, self.wires.routes)
+        moved = routed.replace("+ FIXED met1 ( 5000 2000 )", "+ FIXED met1 ( 5000 2100 )")
+        self.assertEqual(len(self.wires.moved(routed_tree(moved, self.f, self.pins))), 1)
+        # a DEF whose cells are elsewhere does not have the tree
+        cell = self.pl[next(s for s in clock_sinks(self.n, self.spec))]
+        c = self.f.cells[cell]
+        off = routed.replace(f"+ FIXED ( {c.llx} {c.lly} )", f"+ FIXED ( {c.llx + 460} {c.lly} )")
+        with self.assertRaisesRegex(WiresError, r"1 of the \d+ nets of the clock tree of nand2h_11x66_6x6 are not in it"):
+            routed_tree(off, self.f, self.pins)
+
+    def test_a_design_without_a_clock_has_the_tree_whole(self):
+        n = load_netlist(random_design(30))
+        pl = constructive(self.f, self.pins, n)
+        tree = build_clock(self.lay, n, pl, self.spec)
+        self.assertEqual(tree.edges, [])
+        for wires in (None, self.wires):
+            nets = design_nets(self.f, n, pl, (self.spec, tree), tie=True, wires=wires)
+            for net, terms in self.fixed.items():
+                self.assertEqual(nets[net], terms)
+            where = {t: net for net, terms in nets.items() for t in terms}
+            for g in self.plan.gates:
+                self.assertRegex(where[g, "B"], r"^tie_lo_")
+            text = placed_def(self.f, self.pins, n, pl, (self.spec, tree), tie=True, wires=wires)
+            self.assertEqual(sum("+ USE CLOCK" in st for st in statements(text).values()), len(self.fixed))
+            self.assertEqual(int(re.search(r"\nNETS (\d+) ;", text).group(1)), len(statements(text)))
+
+    def test_a_flip_flop_clocked_another_way_is_refused(self):
+        def place(n):
+            return n, constructive(self.f, self.pins, n)
+        # by a gate's output, and by an input
+        for n, pl in (place(clocked(2, 10 + 2, gates=[(4, 3)])), place(clocked(4, 2))):
+            msg = (r"sasic_top cannot go on nand2h_11x66_6x6: f[01] has its clock input CLK on the net \S+, and on "
+                   r"this fabric it is wired to the clock tree: every flip-flop is clocked by clk")
+            with self.assertRaisesRegex(ClockError, msg):
+                build_clock(self.lay, n, pl, self.spec)
+            for kwargs in ({"wires": self.wires}, {"clock": (self.spec, Tree([("r", "root", None)], []))}):
+                with self.assertRaisesRegex(ClockError, msg):
+                    placed_def(self.f, self.pins, n, pl, tie=True, **kwargs)
+        # the clock as data
+        n, pl = place(clocked(2, gates=[(2, 4)]))
+        with self.assertRaisesRegex(ClockError, r"g0 has its input A on the clock clk, and the fabric's clock tree "
+                                                r"ends at the clock inputs of its flip-flops"):
+            build_clock(self.lay, n, pl, self.spec)
+        # and no tree is built for a design here
+        with self.assertRaisesRegex(ClockError, r"nand2h_11x66\.yaml wires the clock inputs of its flip-flops to its "
+                                                r"own clock tree \(clock_tree\.loads\): no other tree can be built"):
+            build_clock(self.lay, self.n, self.pl, self.spec, own=False)
+        # the same designs are fine on the tile without the wiring
+        f = build_fabric(load_tile(unwired()), 6, 6)
+        n, pl = clocked(2, 10 + 2, gates=[(4, 3), (2, 4)]), None
+        pl = constructive(f, self.pins, n)
+        tree = build_clock(layout(f, self.pins), n, pl, self.spec)
+        self.assertEqual(sorted(ref for _, kind, ref in tree.nodes if kind == "sink"), ["f0", "g1"])
+
+    def test_the_picture_has_no_straight_lines_left(self):
+        clock = (self.spec, self.tree)
+        svg = placement_svg(self.f, self.pins, self.n, self.pl, clock, wires=self.wires)
+        self.assertEqual(svg.count("<line "), 0)
+        running, still = (re.search(rf'<path class="{cls}" d="([^"]*)"', svg).group(1) for cls in ("ct", "cst"))
+        self.assertEqual(running.count("M") + still.count("M"), 2 * len(self.fixed))
+        self.assertGreater(placement_svg(self.f, self.pins, self.n, self.pl, clock).count("<line "), len(self.fixed))
 
 
 if __name__ == "__main__":

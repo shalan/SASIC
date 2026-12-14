@@ -8,12 +8,13 @@ style sheet in the file switches to a dark set when the viewer's system is dark.
 
 With the wires of a fabric's own clock tree (treewires.py) the tree is drawn as it is routed: the wires
 themselves between its buffers and gates, and a straight line only from a leaf buffer to each cell it clocks.
+Where the flip-flops are wired to the tree (clock_tree.loads) those are wires of the fabric too, and drawn so.
 """
 from __future__ import annotations
 
 from xml.sax.saxutils import escape
 
-from .clock import ClockSpec, Tree, is_fabric_tree, running, trunk_nets
+from .clock import ClockSpec, Tree, is_fabric_tree, running, fixed_nets
 from .fabric import Fabric
 from .hold import Hold
 from .netlist import Netlist
@@ -133,7 +134,7 @@ def placement_svg(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[st
     if wires is not None:
         # the wires as routed: the part the clock runs in on top of the rest
         paths: dict[bool, list[str]] = {False: [], True: []}
-        for terms in trunk_nets(fabric, wires.pin).values():
+        for terms in fixed_nets(fabric, wires.pin).values():
             driver = terms[0][0]
             runs_here = driver in on if driver is not None else bool(on)
             paths[runs_here] += [f"M{f(X(a[0]))} {f(Y(a[1]))}L{f(X(b[0]))} {f(Y(b[1]))}"
@@ -156,9 +157,11 @@ def placement_svg(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[st
         on = running(tree) if own else set(cell_of.values())
         runs = lambda i: i not in cell_of or cell_of[i] in on
         routed = wires is not None and own
+        # with the flip-flops wired to the tree, the leaf buffers' nets are among the wires drawn
+        leaves = routed and bool(fabric.clock_plan.loads)
         for cls, want in (("cst", False), ("ct", True)):
             lines = [(where[p], where[c]) for p, c in tree.edges if runs(c) == want
-                     and not (routed and c in cell_of)]
+                     and not (routed and (leaves or c in cell_of))]
             if lines:
                 out.append(f'<g class="{cls}">')
                 out += [f'<line x1="{f(X(x1))}" y1="{f(Y(y1))}" x2="{f(X(x2))}" y2="{f(Y(y2))}"/>'

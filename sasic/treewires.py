@@ -1,12 +1,14 @@
 """The wires of a fabric's own clock tree: routed once, with no design on the fabric, and then the same metal in
 every design.
 
-The nets of the tree that no design changes (clock.trunk_nets) run from the clock pin through the trunk buffers
-and the gates to the input of every tile's leaf buffer. A router draws them once, on the fabric with nothing
-else on it (defout.tree_def is that fabric), and ``routed_tree`` takes their wires out of the DEF the router
-wrote. From then on a design's DEF has them as they are, marked ``+ FIXED`` (defout.placed_def), and its own
-nets are routed around them. What is left to each design is what it decides: the short net from a leaf buffer
-to the design's cells in its tile, and the tie nets that hold the gates' enables.
+The nets of the tree that no design changes (clock.fixed_nets) run from the clock pin through the trunk buffers
+and the gates to the input of every tile's leaf buffer and, on a fabric whose flip-flops are wired to the tree
+(clock_tree.loads), on from the leaf buffer to the clock input of every flip-flop. A router draws them once, on
+the fabric with nothing else on it (defout.tree_def is that fabric), and ``routed_tree`` takes their wires out
+of the DEF the router wrote. From then on a design's DEF has them as they are, marked ``+ FIXED``
+(defout.placed_def), and its own nets are routed around them. What is left to each design is what it decides:
+the tie nets that hold the gates' enables and, where the flip-flops are not wired, the short net from a leaf
+buffer to the design's cells in its tile.
 
 The wires are kept as a DEF with a NETS section and nothing else of the fabric (``wires_def``), each net as the
 router wrote it. They are the wires of one fabric: the same tile, the same number of tiles and the same margin,
@@ -18,7 +20,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .clock import ClockError, clock_spec, trunk_nets
+from .clock import ClockError, clock_spec, fixed_nets
 from .fabric import Fabric
 from .pins import Pin
 from .tech import METALS, VIAS
@@ -42,10 +44,13 @@ class Wires:
     pin: str  # the fabric's clock pin
     routes: dict[frozenset, str]  # what a net joins -> its wiring; "" for a net not routed yet
 
-    def of(self, nets: dict[str, list[Term]], what: str = "the design") -> dict[str, str]:
+    def of(self, nets: dict[str, list[Term]], what: str = "the design",
+           pl: dict[str, str] | None = None) -> dict[str, str]:
         """The wiring of each of ``nets`` that is one of the tree's, by the net's name. WiresError unless every
-        net of the tree is among them, joining what it joins on the fabric."""
-        by_terms = {frozenset(terms): net for net, terms in nets.items()}
+        net of the tree is among them, joining what it joins on the fabric. ``pl`` is the design's placement,
+        for nets that name the design's cells: the tree's are known by the fabric cells they join."""
+        pl = pl or {}
+        by_terms = {frozenset((pl.get(inst, inst), pin) for inst, pin in terms): net for net, terms in nets.items()}
         out = {}
         for terms, wiring in self.routes.items():
             if terms not in by_terms:
@@ -154,7 +159,7 @@ def _trunk(fabric: Fabric, pins: list[Pin]) -> tuple[str, dict[str, list[Term]]]
         pin = clock_spec(pins).root
     except ClockError as e:
         raise WiresError(str(e)) from None
-    return pin, trunk_nets(fabric, pin)
+    return pin, fixed_nets(fabric, pin)
 
 
 def unrouted(fabric: Fabric, pins: list[Pin]) -> Wires:
@@ -185,10 +190,26 @@ def _statements(text: str, path: str):
         yield frozenset(terms), " ".join(wiring)
 
 
+def _own_names(text: str, fabric: Fabric) -> dict[str, str]:
+    """The fabric cell under each component of a DEF that goes by another name: a design's DEF has the design's
+    names on the cells it uses, and a cell is the fabric's by where it is."""
+    m = re.search(r"\nCOMPONENTS \d+ ;(.*?)\nEND COMPONENTS", text, re.S)
+    at: dict[tuple[int, int], str] = {}
+    out = {}
+    for name, x, y in re.findall(r"^\s*- (\S+) \S+ .*?\+ (?:FIXED|PLACED) \( (-?\d+) (-?\d+) \)",
+                                 m.group(1) if m else "", re.M):
+        if name in fabric.cells:
+            continue
+        at = at or {(c.llx, c.lly): c.name for c in fabric.cells.values()}
+        if (int(x), int(y)) in at:
+            out[name] = at[int(x), int(y)]
+    return out
+
+
 def routed_tree(text: str, fabric: Fabric, pins: list[Pin], path: str = "the DEF") -> Wires:
     """The wires of the fabric's clock tree, out of a DEF of the fabric in which a router drew them: the DEF
-    ``wires_def`` writes, or the routed fabric as the router's tool wrote it. WiresError when the DEF is not of
-    this fabric, or a net of the tree is not in it or has no wires."""
+    ``wires_def`` writes, or the routed fabric as the router's tool wrote it, with or without a design on it.
+    WiresError when the DEF is not of this fabric, or a net of the tree is not in it or has no wires."""
     pin, nets = _trunk(fabric, pins)
     units = re.search(r"\bUNITS DISTANCE MICRONS (\d+) ;", text)
     die = re.search(r"\bDIEAREA \( (-?\d+) (-?\d+) \) \( (-?\d+) (-?\d+) \) ;", text)
@@ -201,7 +222,11 @@ def routed_tree(text: str, fabric: Fabric, pins: list[Pin], path: str = "the DEF
     own_vias = set(re.findall(r"^\s*- (\S+)", own.group(1), re.M)) if own else set()
     want = {frozenset(terms): net for net, terms in nets.items()}
     routes = {}
+    # the flip-flops wired to the tree are on its nets under the design's names, where a design uses them
+    own = _own_names(text, fabric) if fabric.clock_plan.loads else {}
     for terms, wiring in _statements(text, path):
+        if own:
+            terms = frozenset((own.get(inst, inst), pin) for inst, pin in terms)
         if terms not in want:
             continue
         if not wiring:
