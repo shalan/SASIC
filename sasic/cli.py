@@ -13,7 +13,9 @@
     sasic draw   TILE.yaml NETLIST PLACEMENT.json -o PICTURE.svg [--clock CLOCK.json] [--repair REPAIR.json]
                  [--hold HOLD.json]                a picture of the placed design
     sasic def    TILE.yaml NETLIST PLACEMENT.json -o PLACED.def [--clock CLOCK.json] [--repair REPAIR.json]
-                 [--hold HOLD.json] [--tie]        the fabric with the placed design on it, as a DEF
+                 [--hold HOLD.json] [--tie] [--verilog PLACED.v]
+                                                   the fabric with the placed design on it, as a DEF, and its
+                                                   netlist as structural Verilog
 
 ``fabric`` and ``place`` take the fabric's size: --cols N --rows M in tiles (the description's own by default) and
 --margin-sites S --margin-rows R. ``place`` records it in the placement, and ``def`` reads it from there.
@@ -41,6 +43,7 @@ from .power import build_grid, grid_problems
 from .repair import CONSTANT, MAX_FANOUT, buffer_nets, free_buffers, read_repair, write_repair
 from .tie import far_constants, open_inputs
 from .tile import load_tile
+from .vlogout import placed_verilog
 
 
 def cmd_check(a) -> int:
@@ -252,6 +255,9 @@ def cmd_def(a) -> int:
     text = placed_def(fabric, pins, netlist, pl, clock, repair, a.tie, not a.no_power, hold)
     with open(a.out, "w") as f:
         f.write(text)
+    if a.verilog:
+        with open(a.verilog, "w") as f:
+            f.write(placed_verilog(fabric, pins, netlist, pl, clock, repair, a.tie, hold))
     extra = ""
     if clock:
         extra += f", {_n(sum(1 for _, k, _ in clock[1].nodes if k == 'buf'), 'clock buffer')}"
@@ -266,7 +272,8 @@ def cmd_def(a) -> int:
         if far:
             extra += f", {_n(far, 'load')} of constants tied in {'its own tile' if far == 1 else 'their own tiles'}"
     print(f"{netlist.name} on {fabric.name}: {len(fabric.cells)} cells, {len(pl)} of them the design's{extra}, "
-          f"{len(netlist.nets)} nets{_grid_note(fabric, not a.no_power)} -> {a.out}")
+          f"{len(netlist.nets)} nets{_grid_note(fabric, not a.no_power)} -> {a.out}"
+          + (f", its netlist -> {a.verilog}" if a.verilog else ""))
     return 0
 
 
@@ -378,6 +385,8 @@ def main(argv=None) -> int:
     p.add_argument("--tie", action="store_true",
                    help="hold every input nothing drives high or low, from a tie cell of its tile")
     p.add_argument("--no-power", action="store_true", help="leave the power grid out of the DEF")
+    p.add_argument("--verilog", metavar="PLACED.v",
+                   help="also write the DEF's netlist as structural Verilog: every cell of the fabric on the DEF's nets")
     p.add_argument("--top", help="the design's module (default: the one Yosys marked as top)")
     p.set_defaults(fn=cmd_def)
 
