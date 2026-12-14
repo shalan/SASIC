@@ -30,7 +30,8 @@ import sys
 import time
 
 from . import __version__
-from .clock import FANOUT, build_clock, check_tree, clock_sinks, clock_spec, layout, metrics, missed, read_tree, write_tree
+from .clock import (FANOUT, build_clock, check_tree, clock_sinks, clock_spec, fixed_use, layout, metrics, missed,
+                    read_tree, write_tree)
 from .draw import write_svg
 from .defout import design_nets, fabric_def, placed_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
@@ -63,7 +64,12 @@ def cmd_check(a) -> int:
         if p.ring:
             sites, rows = tile.ring_margin()
             grid += f", rings with a margin of {_n(sites, 'site')} and {_n(rows, 'row')}"
-    print(f"{tile.name}: {tile.width} sites x {tile.height} rows, {len(tile.slots)} cells ({counts}){grid}")
+    tree = ""
+    if tile.clock_tree:
+        t = tile.clock_tree
+        tree = (f", a clock tree of its own (trunk buffer {t.trunk}, leaf buffer {t.leaf}, gates {t.leaf_gate.cell} "
+                f"and {t.block_gate.cell}, gated blocks of {t.block} tiles a side)")
+    print(f"{tile.name}: {tile.width} sites x {tile.height} rows, {len(tile.slots)} cells ({counts}){grid}{tree}")
     return 0
 
 
@@ -104,10 +110,14 @@ def cmd_fabric(a) -> int:
     with open(a.out, "w") as f:
         f.write(text)
     roles = ", ".join(f"{n} {role}" for role, n in sorted(fabric.count().items()))
+    tree = ""
+    if fabric.clock_plan:
+        cp = fabric.clock_plan
+        tree = f", a clock tree of {_n(len(cp.buffers), 'buffer')} and {_n(len(cp.gates), 'gate')}"
     print(f"{fabric.name}: {fabric.cols} x {fabric.rows} tiles, "
           f"die {fabric.die_w / tile.dbu:.3f} x {fabric.die_h / tile.dbu:.3f} um, "
           f"{len(fabric.cells)} cells ({roles}), {len(fabric.site_rows())} rows, {len(pins)} pins"
-          f"{_grid_note(fabric, not a.no_power)} -> {a.out}")
+          f"{_grid_note(fabric, not a.no_power)}{tree} -> {a.out}")
     return 0
 
 
@@ -162,8 +172,14 @@ def cmd_clock(a) -> int:
     write_tree(a.out, netlist, spec, tree)
     m = metrics(lay, pl, spec, tree)
     um = tile.dbu
+    through = f"{_n(m['buffers'], 'buffer')} in {_n(m['depth'], 'level')}"
+    if lay.fixed and m["buffers"]:
+        u = fixed_use(fabric, tree)
+        through = (f"the fabric's tree ({_n(u['buffers'], 'buffer')} and {_n(u['gates'], 'gate')}, {u['levels']} "
+                   f"in a row): it runs in {u['tiles_on']} of the {_n(u['tiles'], 'tile')} and {u['blocks_on']} of "
+                   f"the {_n(u['blocks'], 'gated block')}, through {_n(u['buffers_on'], 'buffer')}")
     print(f"{netlist.name} on {fabric.name}: clock {spec.root} to {len(clock_sinks(netlist, spec))} cells through "
-          f"{_n(m['buffers'], 'buffer')} in {_n(m['depth'], 'level')}, wire {m['wire'] / (1000 * um):.2f} mm, "
+          f"{through}, wire {m['wire'] / (1000 * um):.2f} mm, "
           f"latency {m['latency'] / um:.1f} um, skew {m['skew'] / um:.1f} um -> {a.out}")
     for line in missed(spec, m):
         what, value, *_, limit = line.split()
@@ -260,7 +276,13 @@ def cmd_def(a) -> int:
             f.write(placed_verilog(fabric, pins, netlist, pl, clock, repair, a.tie, hold))
     extra = ""
     if clock:
-        extra += f", {_n(sum(1 for _, k, _ in clock[1].nodes if k == 'buf'), 'clock buffer')}"
+        bufs = sum(1 for _, k, _ in clock[1].nodes if k == "buf")
+        if fabric.clock_plan and bufs:
+            u = fixed_use(fabric, clock[1])
+            extra += (f", the fabric's clock tree running in {u['tiles_on']} of its {_n(u['tiles'], 'tile')}"
+                      f" ({_n(u['buffers'], 'clock buffer')}, {_n(u['gates'], 'gate')})")
+        else:
+            extra += f", {_n(bufs, 'clock buffer')}"
     if repair:
         extra += f", {_n(len(repair.buffers(netlist)), 'buffer')} on {_n(len(repair.nets), 'repeated net')}"
     if hold:

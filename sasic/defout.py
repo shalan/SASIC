@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from .clock import ClockSpec, Tree, split_net
+from .clock import ClockSpec, Tree, enables, split_net
 from .fabric import Fabric
 from .hold import Hold, pad_nets
 from .netlist import Netlist
@@ -89,7 +89,10 @@ def design_nets(fabric: Fabric, netlist: Netlist, pl: dict[str, str], clock: tup
         nets = split_net(fabric, netlist, *clock, nets=nets)
     if hold:
         nets = pad_nets(fabric, nets, hold)
-    return tie_nets(fabric, netlist, pl, nets) if tie else nets
+    if not tie:
+        return nets
+    # on a fabric with a clock tree of its own the tie cells also say where the clock runs
+    return tie_nets(fabric, netlist, pl, nets, levels=enables(fabric, clock[1]) if clock else None)
 
 
 def placed_names(fabric: Fabric, pins: list[Pin], netlist: Netlist,
@@ -112,6 +115,16 @@ def placed_names(fabric: Fabric, pins: list[Pin], netlist: Netlist,
     return name_of, net_of, spare
 
 
+def clock_nets(fabric: Fabric, nets: dict[str, list], clock: tuple[ClockSpec, Tree]) -> set[str]:
+    """The nets of a design's nets (design_nets) that a clock tree drives: the one on the clock pin and the one
+    each of its buffers and gates drives."""
+    spec, tree = clock
+    types = fabric.tile.celltypes
+    outs = {(ref, pin) for _, kind, ref in tree.nodes if kind == "buf"
+            for pin in types[fabric.cells[ref].type].outputs}
+    return {net for net, terms in nets.items() if any(t == (None, spec.root) or t in outs for t in terms)}
+
+
 def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str],
                clock: tuple[ClockSpec, Tree] | None = None, repair: Repair | None = None, tie: bool = False,
                power: bool = True, hold: Hold | None = None) -> str:
@@ -121,7 +134,10 @@ def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, 
     has a net of its own (see clock.split_net). With a repair, each net it cut is replaced by its pieces (see
     repair.py). With a hold padding, each endpoint it names is behind its buffers (see hold.py). With tie,
     every input left open is held by a tie cell of its tile (see tie.py). The power grid
-    is there unless ``power`` is off or the tile describes none (see power.py)."""
+    is there unless ``power`` is off or the tile describes none (see power.py).
+
+    The nets of a fabric's own clock tree (fixedclock.py) are marked as clock nets, so that a router gives them
+    the clock's layers in every design."""
     grid = build_grid(fabric) if power else None
     _supplies(grid, pins, fabric.name)
     names, net_of, spare = placed_names(fabric, pins, netlist, pl)
@@ -137,10 +153,11 @@ def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, 
     clash = sorted(set(spare) & set(nets))
     if clash:
         raise PlacementError(f"{netlist.name}: the net {clash[0]} made for it has the name of a pin of the fabric")
+    marked = clock_nets(fabric, nets, clock) if clock and fabric.clock_plan else set()
     out.append(f"NETS {len(nets) + len(spare)} ;")
     for net, terms in nets.items():
         joined = " ".join(f"( PIN {pin} )" if inst is None else f"( {_instance(inst)} {pin} )" for inst, pin in terms)
-        out.append(f"- {_net(net)} {joined} ;")
+        out.append(f"- {_net(net)} {joined}{' + USE CLOCK' if net in marked else ''} ;")
     out += [f"- {p} ( PIN {p} ) ;" for p in spare]
     out += ["END NETS", "END DESIGN"]
     return "\n".join(out) + "\n"

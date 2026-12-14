@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from xml.sax.saxutils import escape
 
-from .clock import ClockSpec, Tree
+from .clock import ClockSpec, Tree, running
 from .fabric import Fabric
 from .hold import Hold
 from .netlist import Netlist
@@ -34,6 +34,8 @@ svg { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:
 .c rect, rect.c { fill: #f47230; stroke: #191919; stroke-width: 0.5; }
 .b rect, rect.b { fill: #00b894; stroke: #191919; stroke-width: 0.5; }
 .ct { stroke: #f47230; stroke-width: 1; stroke-opacity: 0.7; fill: none; }
+.cs rect, rect.cs { fill: #c4c4c4; stroke: #191919; stroke-width: 0.5; }
+.cst { stroke: #9c9c9c; stroke-width: 1; stroke-opacity: 0.6; fill: none; }
 .p rect, rect.p { fill: #cfcfcf; }
 .pu rect, rect.pu { fill: #666666; }
 @media (prefers-color-scheme: dark) {
@@ -46,6 +48,8 @@ svg { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:
   .c rect, rect.c { fill: #e76624; stroke: #efefef; }
   .b rect, rect.b { fill: #00a888; stroke: #efefef; }
   .ct { stroke: #e76624; }
+  .cs rect, rect.cs { fill: #5c5c5c; stroke: #efefef; }
+  .cst { stroke: #6e6e6e; }
   .p rect, rect.p { fill: #4a4a4a; }
   .pu rect, rect.pu { fill: #9c9c9c; }
 }
@@ -116,26 +120,38 @@ def placement_svg(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[st
         out.append("</g>")
 
     # the clock tree: a line from each driver to what it drives, and its buffers on top
-    buffers = 0
+    # of a fabric's own tree, the part this design's clock does not run in is drawn first and fainter
+    buffers = still = 0
     if clock:
         spec, tree = clock
         at_pin = {p.name: (p.x, p.y) for p in pins}
-        where = {}
+        where, cell_of = {}, {}
         for i, kind, ref in tree.nodes:
             if kind == "root":
                 where[i] = at_pin[spec.root]
             else:
                 where[i] = centre(fabric, fabric.cells[ref if kind == "buf" else pl[ref]])
-        out.append('<g class="ct">')
-        for p, c in tree.edges:
-            (x1, y1), (x2, y2) = where[p], where[c]
-            out.append(f'<line x1="{f(X(x1))}" y1="{f(Y(y1))}" x2="{f(X(x2))}" y2="{f(Y(y2))}"/>')
-        out.append('</g><g class="c">')
-        for i, kind, ref in tree.nodes:
             if kind == "buf":
-                buffers += 1
-                out.append(named(box(fabric.cells[ref]), ref, "clock buffer"))
-        out.append("</g>")
+                cell_of[i] = ref
+        gates = fabric.clock_plan.gates if fabric.clock_plan else {}
+        on = running(tree) if fabric.clock_plan else set(cell_of.values())
+        runs = lambda i: i not in cell_of or cell_of[i] in on
+        for cls, want in (("cst", False), ("ct", True)):
+            lines = [(where[p], where[c]) for p, c in tree.edges if runs(c) == want]
+            if lines:
+                out.append(f'<g class="{cls}">')
+                out += [f'<line x1="{f(X(x1))}" y1="{f(Y(y1))}" x2="{f(X(x2))}" y2="{f(Y(y2))}"/>'
+                        for (x1, y1), (x2, y2) in lines]
+                out.append("</g>")
+        for cls, want in (("cs", False), ("c", True)):
+            cells = [ref for i, ref in cell_of.items() if runs(i) == want]
+            if cells:
+                out.append(f'<g class="{cls}">')
+                out += [named(box(fabric.cells[ref]), ref,
+                              ("clock gate" if ref in gates else "clock buffer") + ("" if want else ", held still"))
+                        for ref in cells]
+                out.append("</g>")
+            buffers, still = (len(cells), still) if want else (buffers, len(cells))
 
     # the pins: the ones the design uses darker
     for cls, group in (("p", [p for p in pins if p.name not in netlist.ports]),
@@ -150,11 +166,14 @@ def placement_svg(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[st
 
     # the legend
     rows = [("d", f"the design's cells ({used:,})")]
-    if clock:
+    if clock and fabric.clock_plan:
+        rows.append(("c", f"the fabric's clock tree where the clock runs ({buffers:,} buffers and gates)"))
+        rows.append(("cs", f"the rest of it, held still ({still:,})"))
+    elif clock:
         rows.append(("c", f"clock buffers ({buffers:,}) and the clock tree"))
     if added:
         rows.append(("b", f"buffers of the repair and the hold padding ({len(added):,})"))
-    rows += [("tile", f"a tile; its other cells are free ({len(fabric.cells) - used - buffers - len(added):,} in all)"),
+    rows += [("tile", f"a tile; its other cells are free ({len(fabric.cells) - used - buffers - still - len(added):,} in all)"),
              ("pu", f"pins the design uses ({sum(1 for p in pins if p.name in netlist.ports)} of {len(pins)})")]
     y0 = HEAD + height + 22
     for k, (cls, label) in enumerate(rows):

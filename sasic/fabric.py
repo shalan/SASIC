@@ -7,8 +7,9 @@ fabric flips every other row of tiles and moves no cell.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from .fixedclock import Plan, plan
 from .tile import Tile, TileError
 
 # the margin between the die edge and the cells, in sites and rows so that the cells stay on the site grid
@@ -48,6 +49,7 @@ class Fabric:
     origin_x: int  # lower left corner of the cells, database units
     origin_y: int
     cells: dict[str, Cell]
+    clock_plan: Plan | None = None  # the fabric's own clock tree, when the tile describes one
 
     @property
     def die_w(self) -> int:
@@ -102,5 +104,9 @@ def build_fabric(tile: Tile, cols: int | None = None, rows: int | None = None, *
                 cells[cname] = Cell(name=cname, type=s.type, role=ct.role,
                                     llx=ox + (tx * tile.width + s.x) * tile.site_w, lly=oy + row * tile.site_h,
                                     width=ct.width * tile.site_w, orient=orient(row), tx=tx, ty=ty, slot=s.name)
+    # the gates of the fabric's clock tree are the tree's: no design is placed on them
+    clock_plan = plan(tile, cols, rows)
+    for gate in clock_plan.gates if clock_plan else ():
+        cells[gate] = replace(cells[gate], role="clock")
     return Fabric(name=name or f"{tile.name}_{cols}x{rows}", tile=tile, cols=cols, rows=rows,
-                  origin_x=ox, origin_y=oy, cells=cells)
+                  origin_x=ox, origin_y=oy, cells=cells, clock_plan=clock_plan)

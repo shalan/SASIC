@@ -32,7 +32,8 @@ import os
 from sipath import registry, schema
 from sipath.params import Param
 
-from .clock import FANOUT, build_clock, check_tree, clock_sinks, clock_spec, layout, metrics, missed, read_tree, write_tree
+from .clock import (FANOUT, build_clock, check_tree, clock_sinks, clock_spec, fixed_use, layout, metrics, missed,
+                    read_tree, write_tree)
 from .defout import design_nets, placed_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
 from .hold import MAX_PAD, PER_BUFFER, pad_hold, read_hold, read_slacks, write_hold
@@ -238,7 +239,8 @@ def sasic_place(ctx):
                          unit="um", min=0),
                ])
 def sasic_clock(ctx):
-    """Build the clock tree of the placed design on the fabric's clock cells (``sasic clock``)."""
+    """Build the clock tree of the placed design on the fabric's clock cells (``sasic clock``). On a fabric with
+    a clock tree of its own the tree is the fabric's, and the step works out where the clock runs in it."""
     p = ctx.params
     d = _Placed(ctx, "sasic_clock")
     spec = clock_spec(d.pins, fanout=p.get("fanout", FANOUT), bufdelay=_um(p.get("buffer_delay", 0.0), d.tile),
@@ -256,6 +258,11 @@ def sasic_clock(ctx):
                        sasic_clock_levels=m["depth"], sasic_clock_wire_mm=round(m["wire"] / (1000 * um), 3),
                        sasic_clock_latency_um=round(m["latency"] / um, 1),
                        sasic_clock_skew_um=round(m["skew"] / um, 1))
+    if lay.fixed and m["buffers"]:
+        u = fixed_use(d.fabric, tree)
+        ctx.metrics.update(sasic_clock_buffers=u["buffers"], sasic_clock_gates=u["gates"],
+                           sasic_clock_levels=u["levels"], sasic_clock_tiles_on=u["tiles_on"],
+                           sasic_clock_blocks_on=u["blocks_on"], sasic_clock_buffers_on=u["buffers_on"])
     over = missed(spec, m)
     if over:
         ctx.outputs["sasic_over_limit"] = over
