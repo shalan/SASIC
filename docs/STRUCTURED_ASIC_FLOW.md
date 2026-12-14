@@ -1432,6 +1432,124 @@ All of these, and the timing and routing figures of sections 1.5 and 4.8 to 4.11
 `tools/synth.py` writes now (section 3.1), placed with the default seed and effort except where a seed is
 named.
 
+### 5.4 Running the Flow in SiPath
+
+[SiPath](https://github.com/shalan/sipath) runs a physical-design flow as a chain of steps. A step can be tried
+with several sets of parameters; every attempt keeps its files, its log and its measurements, the best one is
+handed on, and a run that stopped is picked up where it was. `sasic/sipath_plugin.py` makes steps of the
+commands of Phase 4 and of the routing of section 5.3. It is the only file of the package that needs SiPath.
+
+```bash
+pip install -e ".[sipath]"        # sasic, and SiPath from its repository
+python3 -m sipath plugins         # lists the sasic_ steps: an installed sasic registers them by itself
+python3 -m sipath doctor          # is OpenROAD there (SiPath's tool image, or a native one), and the PDK
+make synth
+python3 -m sipath run examples/sipath/arith.yaml runs/arith
+```
+
+**The design file.** The fabric is not something a step chooses: it is given once, under `extensions.sasic`,
+and every step reads it there. `examples/sipath/arith.yaml`:
+
+```yaml
+name: arith
+top: sasic_top
+pdk: sky130A
+mode: macro
+is_core: true                  # the fabric routes up to metal 5 and has its own power grid there
+core_utilization: 0.5          # SiPath asks a soft macro for a floorplan; the fabric's DEF is the one read
+netlist: ../../designs/synth/arith_nand2_11x66_mapped.v
+sdc: sasic_top.sdc
+clock_ports: [clk]
+
+plugins: [sasic.sipath_plugin]
+extensions:
+  sasic:
+    tile: fabric/nand2_11x66.yaml    # from the directory sipath runs in
+    cols: 10
+    rows: 10
+    rings: true
+
+flow:
+- step: sasic_place
+  variants: [{seed: 1}, {seed: 2}, {seed: 3}]   # the shortest wirelength goes on
+  parallel: 3
+- step: sasic_clock
+- step: sasic_repair
+- step: sasic_load
+- step: sasic_hold
+- step: sasic_load_padded
+  fn: sasic_load
+- step: sasic_route
+  variants: [{}, {min_layer_adjustment: 0.3}]
+```
+
+`netlist` is the Verilog netlist synthesis writes next to the JSON one. `extensions.sasic` takes `tile`, `cols`,
+`rows`, `margin_sites`, `margin_rows` and `rings` as `sasic place` does, and `tie` and `power`, both on unless
+set to `false`, as `sasic def` does. A flow that leaves a step out is refused before anything runs: `sasic_clock`
+without a placement, `sasic_hold` without a load before it, `sasic_route` without a load.
+
+**The steps.**
+
+| Step | What it runs | Parameters | Attempt kept |
+|------|--------------|------------|--------------|
+| `sasic_place` | `sasic place` | `seed`, `effort`, `seconds` | shortest wirelength |
+| `sasic_clock` | `sasic clock` | `fanout`, `max_skew`, `max_latency`, `buffer_delay` | least skew, then least wire |
+| `sasic_repair` | `sasic repair` | `max_fanout` | fewest nets left over the limit, then fewest buffers |
+| `sasic_load` | OpenROAD: reads the fabric, times it | `hold_margin` | - |
+| `sasic_hold` | `sasic hold` | `per_buffer`, `margin`, `max_buffers` | fewest endpoints left, then fewest buffers |
+| `sasic_route` | OpenROAD: global and detailed routing | `adjustment`, `min_layer_adjustment`, `detailed`, `iters`, `max_drc`, `max_antenna` | fewest violations, then setup slack |
+
+The lengths (`max_skew`, `max_latency`, `buffer_delay`) are in microns, the times in ns. The defaults are the
+commands' own; each parameter is described where its step is declared, in `sasic/sipath_plugin.py`.
+
+The four steps that run a `sasic` command need no OpenROAD. Each writes what its command writes (the placement,
+the clock tree, the repair, the padding) and then the fabric as it stands, as `sasic def` would with what the
+chain has so far: a DEF and its netlist (section 4.6). The netlist is what the next step is given.
+
+`sasic_load` is where the fabric enters OpenROAD. SiPath has read the netlist and the constraints; the step
+reads the DEF on top of it (`read_def -floorplan_initialize`), which gives the die, the rows, the tracks, the
+pins and every cell's place. OpenROAD skips what such a DEF names and the netlist does not have, and a netlist
+has no supply nets: the step makes the two first, so the supply pins, the grid's metal and every cell's supply
+connection come in with the DEF. It then stops unless every cell is fixed and the grid is whole. With a clock
+tree in the chain the clock is propagated from here on. The endpoints with less hold slack than `hold_margin`
+are listed in `hold_slacks.txt`, which `sasic_hold` reads.
+
+`sasic_hold` pads those endpoints and writes the fabric again, so a second load has to follow it. A step is
+named once in a flow; the second load is the same step under another name, with `fn: sasic_load`.
+
+`sasic_route` sets the routing layers (signals on metal 1 to metal 5, the clock from metal 3) and gives the
+global router 80 % of each layer's tracks (`adjustment: 0.2`); `min_layer_adjustment: 0.3` is the row of
+section 5.3 with 70 % of metal 1. A layer named under `layer_adjustments` in the design file keeps the value
+given there. Then `global_route` and `detailed_route`, and nothing else: no timing repair, no legalization, no
+antenna diodes and no fill, since each would add a cell or move one. A route with more violations than
+`max_drc` (0) fails. Antenna violations are counted and limited only when `max_antenna` is set: a fixed fabric
+has no diode to add.
+
+**Measured.** `examples/sipath/arith.yaml` as above, with SiPath of 13 December 2026, OpenROAD
+26Q4-2853-g93e80ffb10 from SiPath's tool image and 12 threads. The whole run takes one minute.
+
+| Step | Result |
+|------|--------|
+| `sasic_place` | 15.63, 15.61 and 15.67 mm for seeds 1, 2 and 3; seed 2 goes on |
+| `sasic_clock` | 11 flip-flops under one buffer, 0.59 mm of wire |
+| `sasic_repair` | no net to repeat |
+| `sasic_load` | 14,500 cells fixed, 124 pins, 5,997 shapes of the power grid, no cell without its supplies; 11.42 ns of setup slack and 0.36 ns of hold slack |
+| `sasic_hold` | nothing to pad |
+| `sasic_route` | 0 violations and no net left unrouted either way; 54.19 mm of wire and 23,496 vias with 80 % of every layer, 54.16 mm and 23,441 with 70 % of metal 1; one antenna violation, on `clk` |
+
+With `hold_margin: 0.45` on the loads and `margin: 0.45` on `sasic_hold`, three endpoints are listed and padded
+with one buffer each; the second load finds the worst hold slack at 0.415 ns, and the route still ends with no
+violation. The padding is by an estimate of what a buffer adds (section 4.11), so one pass need not reach the
+margin.
+
+The slacks are from placement-based wire estimates and are SiPath's own, over the corners of its SKY130
+description; the table of section 5.3 is of the typical corner alone. While it reads the DEF OpenROAD warns of
+three nets it skips, `A.gray_inst.binary_count[0]`, `[2]` and `[3]`: a name that ends in an index is spelled
+one way in the netlist and another in the DEF. Nothing is lost, since the connections are the netlist's.
+
+Not tried: SiPath's own steps after `sasic_route` (parasitic extraction, sign-off checks, the hardened views),
+and the larger designs.
+
 ---
 
 ## Complete Flow Example
@@ -1746,7 +1864,9 @@ fabric/
 tech/
   sky130_fd_sc_hd.tlef, sky130_fd_sc_hd.lef, sky130_fd_sc_hd__tt_025C_1v80.lib
   techmap_2.v           technology mapping rules (section 3.5)
-sasic/                  the sasic package and command
+sasic/                  the sasic package and command; sipath_plugin.py is its steps for SiPath (section 5.4)
+examples/
+  sipath/               a design file that runs arith in SiPath, and its constraints
 tools/
   synth.py              synthesis wrapper
   synthesize_all.sh     batch synthesis

@@ -19,3 +19,15 @@ jobs:
       - run: pip install -e .
       - run: python -m unittest discover -s tests
       - run: sasic check fabric/nand2_11x66.yaml && sasic check fabric/fabric_11x66.yaml
+
+  sipath:
+    # the SiPath plugin's tests, which the unit job skips: they need SiPath itself, none of its tools
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[sipath]"
+      - run: python -c "import sipath"
+      - run: python -m unittest discover -s tests -p "test_sipath_plugin.py"

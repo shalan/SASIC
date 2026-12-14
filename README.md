@@ -131,6 +131,7 @@ sasic/
     synth/            Synthesis output (mapped .json and .v netlists; not in git)
   sasic/                The `sasic` package and command: tile descriptions, fabrics, pins, power grid, placement,
                         clock tree, repair, hold padding, tie-off, DEF, pictures
+  examples/sipath/      A design file that runs the flow in SiPath (`sasic/sipath_plugin.py`), and its constraints
   tests/                Unit tests (`python -m unittest discover -s tests`)
   fabric/
     fabric_11x66.yaml     Mixed-gate tile layout definition
@@ -271,6 +272,19 @@ When a timer reports endpoints that fail hold, `sasic hold` puts spare buffers i
 
 `sasic def --verilog PLACED.v` also writes the DEF's netlist as structural Verilog: every cell of the fabric
 as an instance, on the DEF's nets.
+
+### Run the flow in SiPath
+
+`sasic/sipath_plugin.py` makes the commands above, and the routing of the flow guide, steps of
+[SiPath](https://github.com/shalan/sipath): placement with several seeds, clock tree, repair, the load into
+OpenROAD, hold padding and routing, each attempt kept with its files and measurements.
+
+```bash
+pip install -e ".[sipath]"
+python3 -m sipath run examples/sipath/arith.yaml runs/arith
+```
+
+See section 5.4 of [docs/STRUCTURED_ASIC_FLOW.md](docs/STRUCTURED_ASIC_FLOW.md).
 
 ### Wrapping Tiny Tapeout projects
 

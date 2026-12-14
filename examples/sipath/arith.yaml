@@ -1,0 +1,38 @@
+# arith on 10 x 10 tiles of nand2_11x66, as a SiPath run. From the repository's root, with sasic installed
+# (pip install -e ".[sipath]") and the design synthesized (make synth):
+#
+#   python3 -m sipath run examples/sipath/arith.yaml runs/arith
+#
+# docs/STRUCTURED_ASIC_FLOW.md, "Running the flow in SiPath", says what each step does.
+name: arith
+top: sasic_top
+pdk: sky130A
+mode: macro
+is_core: true                  # the fabric routes up to metal 5 and has its own power grid there
+core_utilization: 0.5          # SiPath asks a soft macro for a floorplan; the fabric's DEF is the one read
+netlist: ../../designs/synth/arith_nand2_11x66_mapped.v
+sdc: sasic_top.sdc
+clock_ports: [clk]
+
+plugins: [sasic.sipath_plugin]
+extensions:
+  sasic:
+    tile: fabric/nand2_11x66.yaml    # from the directory sipath runs in
+    cols: 10
+    rows: 10
+    rings: true
+
+flow:
+- step: sasic_place
+  variants: [{seed: 1}, {seed: 2}, {seed: 3}]   # the shortest wirelength goes on
+  parallel: 3
+- step: sasic_clock
+- step: sasic_repair
+- step: sasic_load
+- step: sasic_hold                   # pads what the load found failing hold; nothing when nothing fails
+- step: sasic_load_padded
+  fn: sasic_load
+- step: sasic_route
+  # 80 % of every layer for the global router, and the same with 70 % of metal 1: the route with fewer
+  # violations goes on
+  variants: [{}, {min_layer_adjustment: 0.3}]
