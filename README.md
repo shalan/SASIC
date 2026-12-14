@@ -269,6 +269,9 @@ own constants onto tie cells of their tiles too.
 When a timer reports endpoints that fail hold, `sasic hold` puts spare buffers in front of each, and
 `sasic def --hold` writes them (see [tools/README.md](tools/README.md)).
 
+`sasic def --verilog PLACED.v` also writes the DEF's netlist as structural Verilog: every cell of the fabric
+as an instance, on the DEF's nets.
+
 ### Wrapping Tiny Tapeout projects
 
 See [docs/tt_wrapping_guide.md](docs/tt_wrapping_guide.md) for instructions on adapting TT-style designs (`tt_um_*`) to the `sasic_top` interface.

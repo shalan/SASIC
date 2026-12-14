@@ -1041,6 +1041,29 @@ A pin the design has no port for keeps a net of its own with nothing else on it.
 With `--clock`, the clock net is cut at the clock tree's buffers (section 4.8); with `--repair`, the nets it
 cut are written as their pieces (section 4.9); with `--tie`, the tie nets follow the design's (section 4.10).
 
+**The netlist of the DEF.** `--verilog PLACED.v` also writes what the DEF holds as structural Verilog: one
+module with the fabric's 122 pins as its ports and every cell of the fabric as an instance, the design's under
+their own names, on the DEF's nets. A tool that loads a netlist and takes the placement from a DEF, or a
+gate-level simulation of the fabric as it will be built, reads this file.
+
+```verilog
+module sasic_top (
+  clk,
+  rst_n,
+  ...
+);
+  input clk;
+  ...
+  wire \$abc$1021$n87 ;
+  sky130_fd_sc_hd__tapvpwrvgnd_1 T0Y0__R0_T0 ();
+  sky130_fd_sc_hd__nand2_2 \$abc$1021$auto$blifparse.cc:396:parse_blif$1034  (.A(in_3), .B(\$abc$1021$n87 ), .Y(out_0));
+  ...
+endmodule
+```
+
+A net takes the name of the port it is on, a name that is not a plain identifier is written escaped, and the
+cells' supply pins are left out, as in the netlists synthesis writes.
+
 ### 4.7 Placement Quality Metrics
 
 `sasic place` prints one line:
