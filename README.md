@@ -66,6 +66,9 @@ fabric switches a fraction of it. The tree costs a small design latency, hold ma
 against a tree built for it: the flow guide, section 4.8, has the tree, the measurements and the comparison.
 The tree's cells and connections are fixed; its wires are still routed with each design.
 
+A design on this tile can also leave the fabric's tree unused: `sasic clock --tree built` builds a tree for the
+design on the same placement, as on `nand2_11x66` (`--tree fabric` is the default).
+
 ### `fabric_11x66` — Mixed-Gate
 
 Tile: **66 x 11 sites** (30.4 x 29.9 µm)
@@ -239,7 +242,8 @@ sasic place fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json 
   --cols 10 --rows 10 -o output/arith.place.json
 
 # The clock tree: which of the fabric's clock buffers to use, and what each drives
-# (on fabric/nand2h_11x66.yaml the tree is the fabric's own, and this works out where the clock runs in it)
+# (on fabric/nand2h_11x66.yaml the tree is the fabric's own, and this works out where the clock runs in it;
+#  --tree built builds one for the design there instead)
 sasic clock fabric/nand2_11x66.yaml designs/synth/arith_nand2_11x66_mapped.json output/arith.place.json \
   -o output/arith.clock.json
 

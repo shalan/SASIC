@@ -30,8 +30,8 @@ import sys
 import time
 
 from . import __version__
-from .clock import (FANOUT, build_clock, check_tree, clock_sinks, clock_spec, fixed_use, layout, metrics, missed,
-                    read_tree, write_tree)
+from .clock import (FANOUT, build_clock, check_tree, clock_sinks, clock_spec, fixed_use, is_fabric_tree, layout,
+                    metrics, missed, read_tree, write_tree)
 from .draw import write_svg
 from .defout import design_nets, fabric_def, placed_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
@@ -165,7 +165,7 @@ def cmd_clock(a) -> int:
     spec = clock_spec(pins, fanout=a.fanout, bufdelay=_um(a.buffer_delay, tile),
                       max_skew=_um(a.max_skew, tile), max_latency=_um(a.max_latency, tile))
     lay = layout(fabric, pins)
-    tree = build_clock(lay, netlist, pl, spec)
+    tree = build_clock(lay, netlist, pl, spec, own={"fabric": True, "built": False}.get(a.tree))
     errs = check_tree(lay, netlist, pl, spec, tree)
     if errs:
         raise AssertionError("the tree built is not a legal one: " + "; ".join(errs))
@@ -173,7 +173,7 @@ def cmd_clock(a) -> int:
     m = metrics(lay, pl, spec, tree)
     um = tile.dbu
     through = f"{_n(m['buffers'], 'buffer')} in {_n(m['depth'], 'level')}"
-    if lay.fixed and m["buffers"]:
+    if is_fabric_tree(fabric, tree):
         u = fixed_use(fabric, tree)
         through = (f"the fabric's tree ({_n(u['buffers'], 'buffer')} and {_n(u['gates'], 'gate')}, {u['levels']} "
                    f"in a row): it runs in {u['tiles_on']} of the {_n(u['tiles'], 'tile')} and {u['blocks_on']} of "
@@ -277,7 +277,7 @@ def cmd_def(a) -> int:
     extra = ""
     if clock:
         bufs = sum(1 for _, k, _ in clock[1].nodes if k == "buf")
-        if fabric.clock_plan and bufs:
+        if is_fabric_tree(fabric, clock[1]):
             u = fixed_use(fabric, clock[1])
             extra += (f", the fabric's clock tree running in {u['tiles_on']} of its {_n(u['tiles'], 'tile')}"
                       f" ({_n(u['buffers'], 'clock buffer')}, {_n(u['gates'], 'gate')})")
@@ -352,6 +352,9 @@ def main(argv=None) -> int:
                    help="limit on the latency, as a length of wire in microns (default: none)")
     p.add_argument("--buffer-delay", type=float, default=0.0, metavar="UM",
                    help="what a buffer adds to the latency, as a length of wire in microns (default 0)")
+    p.add_argument("--tree", choices=("fabric", "built"),
+                   help="on a fabric with a clock tree of its own: fabric for that tree, built for one built for "
+                        "the design on the fabric's clock buffers (default: fabric, when the fabric has one)")
     p.set_defaults(fn=cmd_clock)
 
     p = sub.add_parser("repair", help="repeat the nets with too many loads through spare buffers")

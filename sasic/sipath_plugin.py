@@ -32,8 +32,8 @@ import os
 from sipath import registry, schema
 from sipath.params import Param
 
-from .clock import (FANOUT, build_clock, check_tree, clock_sinks, clock_spec, fixed_use, layout, metrics, missed,
-                    read_tree, write_tree)
+from .clock import (FANOUT, ClockError, build_clock, check_tree, clock_sinks, clock_spec, fixed_use, is_fabric_tree,
+                    layout, metrics, missed, read_tree, write_tree)
 from .defout import design_nets, placed_def
 from .fabric import MARGIN_ROWS, MARGIN_SITES, build_fabric
 from .hold import MAX_PAD, PER_BUFFER, pad_hold, read_hold, read_slacks, write_hold
@@ -237,16 +237,22 @@ def sasic_place(ctx):
                    Param("max_latency", "float", None, "limit on the latency, as a length of wire", unit="um", min=0),
                    Param("buffer_delay", "float", 0.0, "what a buffer adds to the latency, as a length of wire",
                          unit="um", min=0),
+                   Param("tree", "str", None, "on a fabric with a clock tree of its own: fabric for that tree "
+                         "(the default there), built for one built for the design", choices=("fabric", "built")),
                ])
 def sasic_clock(ctx):
     """Build the clock tree of the placed design on the fabric's clock cells (``sasic clock``). On a fabric with
-    a clock tree of its own the tree is the fabric's, and the step works out where the clock runs in it."""
+    a clock tree of its own the tree is the fabric's, and the step works out where the clock runs in it, unless
+    ``tree`` is ``built``."""
     p = ctx.params
     d = _Placed(ctx, "sasic_clock")
     spec = clock_spec(d.pins, fanout=p.get("fanout", FANOUT), bufdelay=_um(p.get("buffer_delay", 0.0), d.tile),
                       max_skew=_um(p.get("max_skew"), d.tile), max_latency=_um(p.get("max_latency"), d.tile))
     lay = layout(d.fabric, d.pins)
-    tree = build_clock(lay, d.netlist, d.pl, spec)
+    try:
+        tree = build_clock(lay, d.netlist, d.pl, spec, own={"fabric": True, "built": False}.get(p.get("tree")))
+    except ClockError as e:
+        raise SasicStepError(f"sasic_clock: {e}") from None
     errs = check_tree(lay, d.netlist, d.pl, spec, tree)
     if errs:
         raise AssertionError("the tree built is not a legal one: " + "; ".join(errs))
@@ -258,7 +264,7 @@ def sasic_clock(ctx):
                        sasic_clock_levels=m["depth"], sasic_clock_wire_mm=round(m["wire"] / (1000 * um), 3),
                        sasic_clock_latency_um=round(m["latency"] / um, 1),
                        sasic_clock_skew_um=round(m["skew"] / um, 1))
-    if lay.fixed and m["buffers"]:
+    if is_fabric_tree(d.fabric, tree):
         u = fixed_use(d.fabric, tree)
         ctx.metrics.update(sasic_clock_buffers=u["buffers"], sasic_clock_gates=u["gates"],
                            sasic_clock_levels=u["levels"], sasic_clock_tiles_on=u["tiles_on"],

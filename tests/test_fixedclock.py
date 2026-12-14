@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from sasic.clock import (ClockError, Tree, build_clock, check_tree, clock_sinks, clock_spec, drives, enables,
-                         fixed_tree, fixed_use, layout, metrics, read_tree, running, split_net, write_tree)
+                         fixed_tree, fixed_use, is_fabric_tree, layout, metrics, read_tree, running, split_net,
+                         write_tree)
 from sasic.defout import clock_nets, design_nets, placed_def
 from sasic.draw import placement_svg
 from sasic.fabric import build_fabric
@@ -288,6 +289,47 @@ class FlowTest(unittest.TestCase):
             with self.assertRaisesRegex(ClockError, r"it is not the clock tree of nand2h_11x66_12x12 with every "
                                                     r"cell on the clock under the leaf buffer of its tile"):
                 read_tree(path, self.lay, self.n, self.pl, self.pins)
+
+    def test_a_tree_built_for_the_design_instead(self):
+        self.assertEqual(build_clock(self.lay, self.n, self.pl, self.spec, own=True), self.tree)
+        built = build_clock(self.lay, self.n, self.pl, self.spec, own=False)
+        self.assertTrue(is_fabric_tree(self.f, self.tree))
+        self.assertFalse(is_fabric_tree(self.f, built))
+        self.assertEqual(check_tree(self.lay, self.n, self.pl, self.spec, built), [])
+        # it is the tree the tile without a clock tree gets for this placement: clock buffers only, no gate
+        plain = build_fabric(load_tile(NAND2), 12, 12)
+        self.assertEqual(built, build_clock(layout(plain, self.pins), self.n, self.pl, self.spec))
+        cells = {ref for _, kind, ref in built.nodes if kind == "buf"}
+        self.assertTrue(cells and all(c.endswith(("__R0_CB", "__R5_CB")) for c in cells))
+        self.assertEqual(set(enables(self.f, built).values()), {"lo"})
+        clock = (self.spec, built)
+        nets = design_nets(self.f, self.n, self.pl, clock, tie=True)
+        where = {t: net for net, terms in nets.items() for t in terms}
+        for g in self.f.clock_plan.gates:  # the gates are left alone, their inputs held low
+            self.assertRegex(where[g, "A"], r"^tie_lo_")
+            self.assertRegex(where[g, "B"], r"^tie_lo_")
+        # and so are the nets, to the last one: nothing is marked, nothing goes through a gate
+        text = placed_def(self.f, self.pins, self.n, self.pl, clock, tie=True)
+        self.assertNotIn("USE CLOCK ;", text)
+        self.assertEqual(text.split("\nNETS ", 1)[1],
+                         placed_def(plain, self.pins, self.n, self.pl, clock, tie=True).split("\nNETS ", 1)[1])
+        svg = placement_svg(self.f, self.pins, self.n, self.pl, clock)
+        self.assertIn(f"clock buffers ({len(cells):,}) and the clock tree", svg)
+        self.assertNotIn("held still", svg)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "clock.json")
+            write_tree(path, self.n, self.spec, built)
+            spec, back = read_tree(path, self.lay, self.n, self.pl, self.pins)
+            self.assertEqual(drives(back, spec), drives(built, self.spec))
+            self.assertFalse(is_fabric_tree(self.f, back))
+        # a built tree that is sent through a gate is neither
+        gate = next(iter(self.f.clock_plan.gates))
+        buf = next(i for i, kind, _ in built.nodes if kind == "buf")
+        bent = Tree([(i, kind, gate if i == buf else ref) for i, kind, ref in built.nodes], built.edges)
+        self.assertRegex(check_tree(self.lay, self.n, self.pl, self.spec, bent)[0], r"^it is not the clock tree of ")
+        # a fabric without a tree of its own cannot be asked for it
+        with self.assertRaisesRegex(ClockError, r"nand2_11x66\.yaml describes no clock tree of its own \(clock_tree\)"):
+            build_clock(layout(plain, self.pins), self.n, self.pl, self.spec, own=True)
 
     def test_the_picture_tells_the_running_part_from_the_rest(self):
         svg = placement_svg(self.f, self.pins, self.n, self.pl, (self.spec, self.tree))

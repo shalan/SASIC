@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from .clock import ClockSpec, Tree, enables, split_net
+from .clock import ClockSpec, Tree, enables, is_fabric_tree, split_net
 from .fabric import Fabric
 from .hold import Hold, pad_nets
 from .netlist import Netlist
@@ -153,7 +153,7 @@ def placed_def(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, 
     clash = sorted(set(spare) & set(nets))
     if clash:
         raise PlacementError(f"{netlist.name}: the net {clash[0]} made for it has the name of a pin of the fabric")
-    marked = clock_nets(fabric, nets, clock) if clock and fabric.clock_plan else set()
+    marked = clock_nets(fabric, nets, clock) if clock and is_fabric_tree(fabric, clock[1]) else set()
     out.append(f"NETS {len(nets) + len(spare)} ;")
     for net, terms in nets.items():
         joined = " ".join(f"( PIN {pin} )" if inst is None else f"( {_instance(inst)} {pin} )" for inst, pin in terms)

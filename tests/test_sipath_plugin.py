@@ -245,6 +245,24 @@ class PluginTest(unittest.TestCase):
             self.assertEqual(text.count(" + USE CLOCK ;"), 1 + 20 - (9 - m["sasic_clock_tiles_on"]))
             high = len(re.findall(r"- tie_hi_T\dY\d__R5_CB1R [^;]*__R5_N2R_0 B ", text))
             self.assertEqual(high, m["sasic_clock_tiles_on"])
+            # the tree is a choice of the step: the fabric's by default here, or one built for the design
+            same = self.step(f, "sasic_clock_fabric", placed, [{"tree": "fabric"}], fn="sasic_clock")
+            self.assertEqual(same.metrics["sasic_clock_gates"], 10)
+            built = self.step(f, "sasic_clock_built", placed, [{"tree": "built", "fanout": 4}], fn="sasic_clock")
+            self.assertNotIn("sasic_clock_gates", built.metrics)
+            self.assertEqual((built.metrics["sasic_clock_sinks"], built.metrics["sasic_clock_levels"]), (30, 2))
+            with open(built.outputs["sasic"]["def"]) as fh:
+                self.assertNotIn(" + USE CLOCK ;", fh.read())
+        self.assertEqual(self.params.DECLARED["sasic_clock"]["tree"].choices, ("fabric", "built"))
+        with self.assertRaisesRegex(ValueError, "sasic_clock.tree"):
+            self.params.check("sasic_clock", {"tree": "h"})
+        # a fabric without a tree of its own cannot be asked for it
+        with tempfile.TemporaryDirectory() as td:
+            f = self.flow(self.design(), td)
+            placed = self.step(f, "sasic_place", variants=[{"effort": 0}])
+            with self.assertRaises(self.StepFailed):
+                self.step(f, "sasic_clock", placed, [{"tree": "fabric"}])
+            self.assertRegex(f.attempts[-1].error, "describes no clock tree of its own")
 
     def test_tie_and_power_are_the_design_files(self):
         d = self.design(tie=False, power=False)

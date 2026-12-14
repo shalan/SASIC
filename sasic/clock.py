@@ -127,6 +127,13 @@ def fixed_tree(fabric: Fabric, netlist: Netlist, pl: dict[str, str], spec: Clock
     return Tree(nodes, edges)
 
 
+def is_fabric_tree(fabric: Fabric, tree: Tree) -> bool:
+    """Whether a tree is the fabric's own and not one built for the design: it goes through a gate. (A tree of
+    the pin alone, of a design with nothing on the clock, is the same either way.)"""
+    gates = fabric.clock_plan.gates if fabric.clock_plan else {}
+    return any(kind == "buf" and ref in gates for _, kind, ref in tree.nodes)
+
+
 def running(tree: Tree) -> set[str]:
     """The buffers and gates of a tree, by fabric cell, that have a cell on the clock somewhere under them."""
     kind = {i: (k, r) for i, k, r in tree.nodes}
@@ -142,7 +149,8 @@ def running(tree: Tree) -> set[str]:
 
 def enables(fabric: Fabric, tree: Tree) -> dict[tuple[str, str], str]:
     """The level each gate of the fabric's clock tree is to be held at, as (gate, enable pin) -> hi or lo: hi
-    where a cell on the clock is under the gate. Empty for a fabric without a clock tree of its own."""
+    where a cell on the clock is under the gate, and lo everywhere under a tree built for the design, which
+    uses no gate. Empty for a fabric without a clock tree of its own."""
     plan = fabric.clock_plan
     if plan is None:
         return {}
@@ -268,7 +276,10 @@ def _bottom_up(points, F):
 
 
 def _clock_cells(lay):
-    return sorted(nm for nm, c in lay.cells.items() if c.role == "clock")
+    """the cells a tree built for a design may put a buffer on: the clock cells, less the gates of the
+    fabric's own tree, which are no buffers"""
+    gates = lay.fabric.clock_plan.gates if lay.fixed else {}
+    return sorted(nm for nm, c in lay.cells.items() if c.role == "clock" and nm not in gates)
 
 
 def _embed(lay, sinks, points, bufs, top, root_pos, L, cells=None):
@@ -311,14 +322,21 @@ def _embed(lay, sinks, points, bufs, top, root_pos, L, cells=None):
     return Tree(nodes, edges)
 
 
-def build_clock(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpec, refine: bool = True) -> Tree:
+def build_clock(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpec, refine: bool = True,
+                own: bool | None = None) -> Tree:
     """The clock tree of a placed design: both topologies built, embedded and repaired, and the one kept that
-    meets the limits best, then is loaded most evenly, then has less wire. On a fabric with a clock tree of its
-    own there is nothing to build: the tree is the fabric's (fixed_tree).
+    meets the limits best, then is loaded most evenly, then has less wire.
+
+    On a fabric with a clock tree of its own there is nothing to build, and the tree is the fabric's
+    (fixed_tree). ``own`` chooses: True for the fabric's tree, False for one built for the design on the
+    fabric's clock buffers, which leaves the fabric's gates unused; None for the fabric's when it has one.
 
     A design with nothing on the clock gets a tree of the pin alone. ClockError when the fabric has too few clock
-    cells for the tree."""
-    if lay.fixed:
+    cells for the tree, or has no tree of its own and is asked for it."""
+    if own and not lay.fixed:
+        raise ClockError(f"{lay.fabric.tile.path if lay.fabric else 'the tile'} describes no clock tree of its "
+                         "own (clock_tree): a tree is built for the design")
+    if lay.fixed and own is not False:
         return fixed_tree(lay.fabric, netlist, pl, spec)
     root_pos = (lay.pins[spec.root].x, lay.pins[spec.root].y)
     sinks = clock_sinks(netlist, spec)
@@ -599,14 +617,15 @@ def check_tree(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpe
     cell of its own, no driver over the fanout, the same number of buffers before every sink, and for sinks
     exactly the cells on the clock net. Limits on skew and latency are not checked here, see ``missed``.
 
-    On a fabric with a clock tree of its own the fanout is the fabric's and a buffer may drive nothing, and the
-    tree has to be the fabric's, with each sink under the leaf buffer of its tile."""
+    A tree that goes through a gate of the fabric's own tree has to be that tree, with each sink under the leaf
+    buffer of its tile: its fanout is the fabric's, and a buffer of it may drive nothing."""
     errs = []
     ids = [i for i, _, _ in tree.nodes]
     if len(set(ids)) != len(ids):
         return ["a node id is repeated"]
     kind = {i: k for i, k, _ in tree.nodes}
     ref = {i: r for i, _, r in tree.nodes}
+    fixed = lay.fixed and is_fabric_tree(lay.fabric, tree)
     roots = [i for i in ids if kind[i] == "root"]
     if roots != ["r"]:
         return [f"expected one root named r, got {roots}"]
@@ -639,11 +658,11 @@ def check_tree(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpe
             if ref[i] in cells:
                 errs.append(f"two buffers on {name}")
             cells.add(ref[i])
-            if not kids[i] and not lay.fixed:
+            if not kids[i] and not fixed:
                 errs.append(f"{name} drives nothing")
         elif kind[i] == "sink" and kids[i]:
             errs.append(f"{name} is a sink and drives something")
-        if kind[i] in ("root", "buf") and len(kids[i]) > spec.fanout and not lay.fixed:
+        if kind[i] in ("root", "buf") and len(kids[i]) > spec.fanout and not fixed:
             errs.append(f"{name} drives {len(kids[i])}, over the fanout {spec.fanout}")
     sinks = [ref[i] for i in ids if kind[i] == "sink"]
     if sorted(sinks) != clock_sinks(netlist, spec):
@@ -660,7 +679,7 @@ def check_tree(lay: Layout, netlist: Netlist, pl: dict[str, str], spec: ClockSpe
         stack.extend((c, b) for c in kids[n])
     if len(depths) > 1:
         errs.append(f"sinks are reached through different numbers of buffers: {sorted(depths)}")
-    if lay.fixed and not errs:
+    if fixed and not errs:
         want = drives(fixed_tree(lay.fabric, netlist, pl, spec), spec)
         have = drives(tree, spec)
         if {d: sorted(x) for d, x in have.items()} != {d: sorted(x) for d, x in want.items()}:

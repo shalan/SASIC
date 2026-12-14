@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from xml.sax.saxutils import escape
 
-from .clock import ClockSpec, Tree, running
+from .clock import ClockSpec, Tree, is_fabric_tree, running
 from .fabric import Fabric
 from .hold import Hold
 from .netlist import Netlist
@@ -133,8 +133,9 @@ def placement_svg(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[st
                 where[i] = centre(fabric, fabric.cells[ref if kind == "buf" else pl[ref]])
             if kind == "buf":
                 cell_of[i] = ref
-        gates = fabric.clock_plan.gates if fabric.clock_plan else {}
-        on = running(tree) if fabric.clock_plan else set(cell_of.values())
+        own = is_fabric_tree(fabric, tree)
+        gates = fabric.clock_plan.gates if own else {}
+        on = running(tree) if own else set(cell_of.values())
         runs = lambda i: i not in cell_of or cell_of[i] in on
         for cls, want in (("cst", False), ("ct", True)):
             lines = [(where[p], where[c]) for p, c in tree.edges if runs(c) == want]
@@ -166,7 +167,7 @@ def placement_svg(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[st
 
     # the legend
     rows = [("d", f"the design's cells ({used:,})")]
-    if clock and fabric.clock_plan:
+    if clock and is_fabric_tree(fabric, clock[1]):
         rows.append(("c", f"the fabric's clock tree where the clock runs ({buffers:,} buffers and gates)"))
         rows.append(("cs", f"the rest of it, held still ({still:,})"))
     elif clock:

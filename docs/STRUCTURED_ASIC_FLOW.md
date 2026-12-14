@@ -1190,8 +1190,9 @@ the smaller fanouts' or below. Designs with many more flip-flops than these have
 
 The tree above is made for one design. `nand2h_11x66` is `nand2_11x66` with a `clock_tree` section (section
 1.1): the same cells in the same places, with both clock buffers of every tile and one or two of its NAND gates
-given to a tree that is laid out from the size of the fabric and nothing else. Every design on that fabric has
-the same tree, and decides one thing: where in it the clock runs.
+given to a tree that is laid out from the size of the fabric and nothing else. Every design that uses it has
+the same tree, and decides one thing: where in it the clock runs. A design may also leave it unused and have a
+tree built for it, as on the other tiles (`--tree`, below).
 
 **The tree.** On 32 × 32 tiles:
 
@@ -1247,7 +1248,7 @@ sasic_top on nand2h_11x66_10x10: clock clk to 11 cells through the fabric's tree
 ```
 
 The design is the one synthesized for `nand2_11x66`: the two tiles have the same cells. `--fanout` does not
-shape this tree, and the limits are still compared with the lengths. The file has the form above and holds the
+shape the fabric's tree, and the limits are still compared with the lengths. The file has the form above and holds the
 whole tree, with each cell on the clock under the leaf buffer of its tile; `sasic def` refuses a file whose tree
 is not the fabric's. In the DEF each buffer and each gate that drives something has its net, named as above,
 and the tree's nets are marked as clock nets, so that a router gives them the clock's layers in every design:
@@ -1261,6 +1262,25 @@ and the tree's nets are marked as clock nets, so that a router gives them the cl
 ```
 
 `sasic draw --clock` draws the part of the tree the clock runs in, and the rest of it fainter.
+
+**The choice.** On this fabric `sasic clock` takes `--tree fabric` (the default) or `--tree built`. `built`
+builds a tree for the design as on the other tiles, on the fabric's clock buffers, with `--fanout` and the
+limits as described above; the fabric's gates stay out of it, their inputs held low, and the placer still
+keeps the design off them, so one placement serves both and only `sasic clock` and what follows it is run
+again. The nets `sasic def` then writes are, net for net, the ones `nand2_11x66` gets for the same placement.
+`--tree fabric` on a tile without a tree of its own is an error. In SiPath it is the parameter `tree` of
+`sasic_clock`. Arith on 10 × 10 tiles, one placement, measured as in the table below:
+
+| | `--tree fabric` | `--tree built` |
+|---|---:|---:|
+| Clock buffers the clock runs through | 9 of 124, and 5 of 104 gates | 1 |
+| Clock latency (ns) | 1.270 – 1.307 | 0.185 |
+| Skew (ps) | 37 | 0.5 |
+| Clock network at 50 MHz (mW) | 0.113 | 0.009 |
+| Hold slack as placed (ns) | 0.218 | 0.360 |
+| Routed wire (mm), violations | 58.4, none | 54.1, none |
+
+The choice is a design's for as long as the tree's wires are routed with the design (see "Not done" below).
 
 **Measured.** OpenROAD, typical corner, a 20 ns clock propagated through the tree, wire resistance and
 capacitance from a global route with the tree's nets on metal 3 to metal 5; `nand2h_11x66` with power rings,
@@ -1646,7 +1666,7 @@ without a placement, `sasic_hold` without a load before it, `sasic_route` withou
 | Step | What it runs | Parameters | Attempt kept |
 |------|--------------|------------|--------------|
 | `sasic_place` | `sasic place` | `seed`, `effort`, `seconds` | shortest wirelength |
-| `sasic_clock` | `sasic clock` | `fanout`, `max_skew`, `max_latency`, `buffer_delay` | least skew, then least wire |
+| `sasic_clock` | `sasic clock` | `fanout`, `max_skew`, `max_latency`, `buffer_delay`, `tree` | least skew, then least wire |
 | `sasic_repair` | `sasic repair` | `max_fanout` | fewest nets left over the limit, then fewest buffers |
 | `sasic_load` | OpenROAD: reads the fabric, times it | `hold_margin` | - |
 | `sasic_hold` | `sasic hold` | `per_buffer`, `margin`, `max_buffers` | fewest endpoints left, then fewest buffers |
@@ -1654,7 +1674,8 @@ without a placement, `sasic_hold` without a load before it, `sasic_route` withou
 
 On a fabric with a clock tree of its own (section 4.8) `sasic_clock` builds nothing: it reports the tree
 (`sasic_clock_buffers`, `sasic_clock_gates`, `sasic_clock_levels`) and where the clock runs in it
-(`sasic_clock_tiles_on`, `sasic_clock_blocks_on`, `sasic_clock_buffers_on`).
+(`sasic_clock_tiles_on`, `sasic_clock_blocks_on`, `sasic_clock_buffers_on`). With `tree: built` it builds one
+for the design there too, and `variants: [{tree: fabric}, {tree: built}]` runs both.
 
 The lengths (`max_skew`, `max_latency`, `buffer_delay`) are in microns, the times in ns. The defaults are the
 commands' own; each parameter is described where its step is declared, in `sasic/sipath_plugin.py`.

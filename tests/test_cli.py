@@ -286,6 +286,31 @@ class CliTest(unittest.TestCase):
             with open(svg) as fh:
                 self.assertIn(f"the rest of it, held still ({2 * (9 - on)})", fh.read())
 
+            # the tree is a choice: --tree fabric is the default here, --tree built builds one for the design
+            again = os.path.join(d, "c2.json")
+            rc, out, err = sasic("clock", tile, design, placement, "--tree", "fabric", "--fanout", "4", "-o", again)
+            self.assertEqual((rc, err), (0, ""))
+            with open(clock) as a, open(again) as b:
+                self.assertEqual(a.read(), b.read())
+            rc, out, err = sasic("clock", tile, design, placement, "--tree", "built", "--fanout", "4", "-o", again)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"^sasic_top on nand2h_11x66_3x3: clock clk to 30 cells through \d+ buffers in 2 "
+                                  r"levels, wire ")
+            rc, out, err = sasic("def", tile, design, placement, "--clock", again, "--tie", "-o", out_def)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r"94 of them the design's, \d+ clock buffers, \d+ open inputs tied, ")
+            with open(out_def) as fh:
+                self.assertNotIn(" + USE CLOCK ;", fh.read())
+            # a tile without a tree of its own has only the built one
+            plain = "fabric/nand2_11x66.yaml"
+            sasic("place", plain, design, "--cols", "3", "--rows", "3", "--effort", "0", "-o", placement)
+            rc, out, err = sasic("clock", plain, design, placement, "--tree", "fabric", "-o", again)
+            self.assertEqual((rc, out), (1, ""))
+            self.assertRegex(err, r"^sasic: \S*nand2_11x66\.yaml describes no clock tree of its own \(clock_tree\): "
+                                  r"a tree is built for the design\n$")
+            rc, out, err = sasic("clock", plain, design, placement, "--tree", "built", "-o", again)
+            self.assertEqual((rc, err), (0, ""))
+
     def test_clock_then_def(self):
         design = random_design(60, flops=30)
         tile = "fabric/nand2_11x66.yaml"
