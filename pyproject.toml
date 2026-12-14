@@ -11,8 +11,16 @@ license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=5.4"]
 
+[project.optional-dependencies]
+# sasic/sipath_plugin.py, the steps that run in SiPath, is the only file that needs it
+sipath = ["sipath @ git+https://github.com/shalan/sipath"]
+
 [project.scripts]
 sasic = "sasic.cli:main"
+
+# an installed sasic registers its steps with SiPath by itself
+[project.entry-points."sipath.plugins"]
+sasic = "sasic.sipath_plugin"
 
 [tool.setuptools]
 packages = ["sasic"]
