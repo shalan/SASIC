@@ -1360,6 +1360,27 @@ routed once in both.
   again with the leaf nets, whose metal is now beside the trunk's in every tile whatever the design; the
   cause was not looked into further.
 
+**What each tree allows.** A design chooses between the two by the tile it goes on:
+
+| | A tree built for the design | The fabric's tree |
+|---|---|---|
+| Tiles | `nand2_11x66`, `nand2b_11x66`, `fabric_11x66` | `nand2h_11x66` |
+| A flip-flop clocked by anything but the clock pin: a divided or gated clock, another input | Yes. That net is one of the design's signals and has no tree | No: `sasic clock` refuses the design |
+| The clock on an input that is not a flip-flop's clock input | Yes. The cell is one more load of the tree | No: refused |
+| More than one clock pin | No: the fabric has one, `clk` | No |
+| `--fanout` | Shapes the tree | No effect |
+| `--max-skew`, `--max-latency` | The tree is reworked to meet them, and a limit still missed is a warning | A limit missed is a warning. The tree does not change |
+| What a design decides | The whole tree: its buffers, what each drives, its wires | Which gates are open |
+| Clock buffers the tree is made of | As many as the design's loads need: 1 for arith, 9 for the 6502 | The same in every design: 124, and 104 gates, on 10 × 10 tiles |
+| Where the clock does not switch | Everywhere but in the tree's own buffers and nets. Every other clock buffer has its input tied | Behind a shut gate: a tile with no flip-flop of the design, a block with no such tile. The tree before the block gates always switches |
+| A flip-flop the design does not use | Not clocked: its clock input is tied | Clocked when its tile has a flip-flop the design uses |
+| The tree's wires | Routed with the design, and different in each | Routed once and the same in every design (below) |
+| A design with nothing on the clock | No tree | The whole tree, every gate shut |
+
+The two refusals come with `loads`, which wires the flip-flops to the tree. A tile with a `clock_tree` and no
+`loads` (there is none in `fabric/`) takes either tree, and a design on it can do both. What the fabric's tree
+costs in latency, power and hold margin is in the tables around this one.
+
 **Against a tree built for the design.** The 6502 on 16 × 16 tiles, the same seed, on both tiles:
 
 | | `nand2_11x66`, a tree for the design | `nand2h_11x66`, the fabric's tree |
