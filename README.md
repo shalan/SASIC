@@ -4,7 +4,7 @@ A structured ASIC fabric and synthesis flow targeting the SkyWater SKY130 HD sta
 
 ## Fabrics
 
-Four fabric tile definitions are included, all using the Sky130 HD standard cell library on a 32x32 tile grid (1,024 tiles).
+Five fabric tile definitions are included, all using the Sky130 HD standard cell library on a 32x32 tile grid (1,024 tiles).
 
 ### `nand2_11x66` — NAND2-Only (default)
 
@@ -88,6 +88,38 @@ the design. In SiPath the flow
 
 A design that needs a tree of its own, a second clock or a gated one goes on `nand2_11x66`: on this tile the
 flip-flops are the tree's. (`sasic clock --tree built` is for a tile whose `clock_tree` has no `loads`.)
+
+### `nand2s_11x66` — NAND2, sparse
+
+Tile: **66 x 11 sites** (30.4 x 29.9 µm)
+
+`nand2_11x66` with a third of its NAND gates and half of its flip-flops taken out, and decaps and fill in
+their place. Every run of five NAND gates is three, with two or three free sites on each side of a gate, and
+one flip-flop of each pair is gone; the inverters, buffers, tie cells and clock buffers are where they were.
+A design is synthesized for `nand2_11x66`: the cells are the same.
+
+| Cell | Function | Per Tile | Total |
+|------|----------|--------:|---------:|
+| `nand2_2` | 2-input NAND | 44 | 45,056 |
+| `inv_2` | Inverter | 19 | 19,456 |
+| `buf_2` | Buffer | 5 | 5,120 |
+| `dfbbp_1` | DFF (set/reset) | 4 | 4,096 |
+| `conb_1` | Constant 0/1 | 11 | 11,264 |
+
+Infrastructure: as nand2_11x66, with `decap_12` and `fill_2`. Decaps, fill and taps take 280 of the tile's
+726 sites, where `nand2_11x66` has 66.
+
+It is for a design whose fabric is sized by its wires and not by its cells. The Z80 on 16 × 16 tiles of
+`nand2_11x66` uses all but 27 of the inverters, 43 % of the NAND gates and 160 of the 2,048 flip-flops, and
+every input of a spare cell is tied by a wire on metal 1: 28,877 of them, against 13,517 on this tile. With
+the router's settings as they are (80 % of every layer), the same Z80 on the same 16 × 16 tiles ended its
+detailed route with 143 violations on `nand2_11x66` after all 64 passes and with none on this tile after 58,
+on 800 mm of wire for 831 mm and 118,000 vias for 140,000. That is one design and one placement seed; the
+timing and the KLayout check were not run on this tile.
+
+What it costs is cells. Counted by cells alone the 15 designs need 1.52 times the tiles they need of
+`nand2_11x66` (geometric mean; 1.0 for `arith` to 2.0 for `frv32_soc`), and seven of them run out of
+flip-flops first. The flow guide, section 1.5, has the measurements.
 
 ### `fabric_11x66` — Mixed-Gate
 
@@ -181,6 +213,7 @@ sasic/
     nand2b_11x66.yaml     NAND2 tile with the smaller flip-flop
     nand2b_11x66.lib      Liberty timing library (5 cells)
     nand2h_11x66.yaml     nand2_11x66 with a clock tree that is part of the fabric (synthesize for nand2_11x66)
+    nand2s_11x66.yaml     nand2_11x66 with fewer NAND gates and flip-flops, spaced out (synthesize for nand2_11x66)
   tech/
     sky130_fd_sc_hd__tt_025C_1v80.lib   Full SKY130 HD Liberty (TT corner)
     sky130_fd_sc_hd.lef                  LEF physical data

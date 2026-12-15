@@ -8,6 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NAND2 = os.path.join(HERE, "..", "fabric", "nand2_11x66.yaml")
 MIXED = os.path.join(HERE, "..", "fabric", "fabric_11x66.yaml")
 NAND2B = os.path.join(HERE, "..", "fabric", "nand2b_11x66.yaml")
+NAND2S = os.path.join(HERE, "..", "fabric", "nand2s_11x66.yaml")
 P = "sky130_fd_sc_hd__"
 
 # a tile of two rows of eight sites: a tap, a three-site gate, a repeated two-site gate
@@ -78,6 +79,7 @@ class TileTest(unittest.TestCase):
         # the flip-flop has a reset and no set, and one left unused is held in reset
         self.assertEqual(ct[P + "dfrtp_1"].inputs, {"CLK": "lo", "D": "lo", "RESET_B": "lo"})
         self.assertEqual((ct[P + "dfrtp_1"].outputs, ct[P + "dfrtp_1"].max_fanout, ct[P + "dfrtp_1"].width), (("Q",), 8, 20))
+
         self.assertEqual(ct[P + "nand2_2"].stands_in, {P + "inv_2": {"A": "A", "B": "hi", "Y": "Y"}})
         self.assertEqual(t.buffer, ct[P + "buf_2"])
         # the same power grid and clock cells as the other tiles, and every row has an inverter or a flip-flop
@@ -85,6 +87,36 @@ class TileTest(unittest.TestCase):
         self.assertEqual({ct[s.type].role for s in t.slots if s.type == P + "clkbuf_4"}, {"clock"})
         for y in range(11):
             self.assertTrue({P + "nand2_2"} < {s.type for s in t.slots if s.y == y}, y)
+
+    def test_the_sparse_nand2_tile(self):
+        t, full = load_tile(NAND2S), load_tile(NAND2)
+        self.assertEqual((t.name, t.width, t.height, t.cols, t.rows), ("nand2s_11x66", 66, 11, 32, 32))
+        self.assertEqual(t.problems(), [])
+        c = t.count()
+        self.assertEqual([c[P + n] for n in ("nand2_2", "inv_2", "buf_2", "dfbbp_1", "conb_1")], [44, 19, 5, 4, 11])
+        self.assertEqual([c[P + n] for n in ("clkbuf_4", "and2_1", "tapvpwrvgnd_1")], [2, 1, 22])
+        self.assertEqual([c[P + n] for n in ("decap_3", "decap_4", "decap_12", "fill_2")], [27, 6, 8, 26])
+        self.assertEqual(len(t.slots), 175)
+        self.assertEqual({t.celltypes[P + n].role for n in ("decap_12", "fill_2")}, {"infra"})
+        # a netlist for nand2_11x66 goes on it: every cell type of that tile is here, defined the same
+        for name, cell in full.celltypes.items():
+            self.assertEqual(t.celltypes[name], cell, name)
+        # what is not a NAND gate is where nand2_11x66 has it, under the same name, or is gone
+        there = {(s.name, s.type, s.x, s.y) for s in full.slots}
+        kept = [s for s in t.slots if t.celltypes[s.type].role != "infra" and s.type != P + "nand2_2"]
+        self.assertEqual(len(kept), 41)
+        self.assertEqual([s.name for s in kept if (s.name, s.type, s.x, s.y) not in there], [])
+        gone = {s.name for s in full.slots if s.type == P + "dfbbp_1"} - {s.name for s in t.slots}
+        self.assertEqual(gone, {"R1_DFL", "R3_DFR", "R7_DFL", "R10_DFR"})
+        # the 33 NAND gates that moved have decap or fill on both sides
+        moved = [s for s in t.slots if s.type == P + "nand2_2" and (s.name, s.type, s.x, s.y) not in there]
+        self.assertEqual(len(moved), 33)
+        infra_at = {(s.y, x) for s in t.slots if t.celltypes[s.type].role == "infra"
+                    for x in range(s.x, s.x + t.celltypes[s.type].width)}
+        for s in moved:
+            self.assertIn((s.y, s.x - 1), infra_at, s.name)
+            self.assertIn((s.y, s.x + 5), infra_at, s.name)
+        self.assertEqual(t.power, full.power)
 
     def test_pins_tie_levels_and_the_buffer(self):
         for path in (NAND2, MIXED):
