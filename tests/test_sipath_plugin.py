@@ -220,6 +220,9 @@ class PluginTest(unittest.TestCase):
         d, steps = self.designfile.load(path)
         self.assertEqual((d.top, d.is_core, d.plugins), ("sasic_top", True, ["sasic.sipath_plugin"]))
         self.assertEqual(self.designfile.flow_problems(d, steps), [])
+        # after the route, SiPath's own steps: its extraction and its checks take the routed fabric as it is
+        names = [name for name, *_ in self.designfile.resolve_steps(steps)]
+        self.assertEqual(names[names.index("sasic_route") + 1:], ["extract", "drc", "lvs", "antenna", "timing"])
         # the examples name SiPath's supplies as their tiles do: a step refuses a design file that does not
         for example in ("arith.yaml", "tree.yaml"):
             d, _ = self.designfile.load(os.path.join(ROOT, "examples", "sipath", example))

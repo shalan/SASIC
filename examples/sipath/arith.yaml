@@ -37,3 +37,13 @@ flow:
   # 80 % of every layer for the global router, and the same with 70 % of metal 1: the route with fewer
   # violations goes on
   variants: [{}, {min_layer_adjustment: 0.3}]
+# SiPath's own steps from here on, on the routed fabric: nothing of them is the plugin's
+- step: extract                      # the wires' parasitics, for the timing below
+- step: drc                          # KLayout, the PDK's rules, on the GDS the step streams
+- step: lvs                          # the layout against the netlist
+- step: antenna
+  variants: [{require: []}]          # reported and not required: a fixed fabric has no diode to add
+# timing takes about an hour of the run's 63 minutes today, nearly all of it in its check that every loaded net
+# has parasitics (shalan/sipath#662); the steps before it take about ten
+- step: timing                       # setup, hold, slew, fanout and capacitance, on the extracted parasitics
+  variants: [{fail_on_violation: false}]   # the run ends with the checks that failed listed, not with an error
