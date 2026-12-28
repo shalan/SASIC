@@ -8,8 +8,10 @@ from sasic.fabric import build_fabric
 from sasic.netlist import Netlist, load_netlist
 from sasic.pins import plan
 from sasic.place import clock_nets, constructive
+from sasic.defout import placed_def
 from sasic.repair import (MAX_FANOUT, Repair, RepairError, apply, buffer_nets, check_repair, driver, free_buffers,
                           read_repair, write_repair)
+from sasic.vlogout import placed_verilog
 from sasic.tile import load_tile
 
 from test_netlist import P, random_design
@@ -37,6 +39,15 @@ def fan(driver_type, out_pin, loads, port=None):
         return Netlist("fan", "fan.json", cells, {port: "INPUT"}, {port: [(None, port)] + terms})
     cells["d"] = driver_type
     return Netlist("fan", "fan.json", cells, {}, {"wide": [("d", out_pin)] + terms})
+
+
+def to_pin(driver_type, out_pin, gates, pin="out_0"):
+    """a design of one driver with an output pin and ``gates`` inverters on its output; the net has the pin's
+    name, as a netlist has it"""
+    cells = {f"u{k}": INV for k in range(gates)}
+    cells["d"] = driver_type
+    return Netlist("fan", "fan.json", cells, {pin: "OUTPUT"},
+                   {pin: [("d", out_pin), (None, pin)] + [(f"u{k}", "A") for k in range(gates)]})
 
 
 class RepairTest(unittest.TestCase):
@@ -133,6 +144,67 @@ class RepairTest(unittest.TestCase):
             self.assertEqual([len(t) - 1 for t in repair.nets["wide"].values()], [2, 6, 6])
             self.assertEqual(check_repair(f, pins, n, pl, repair), [])
 
+    def test_a_pin_counts_for_the_loads_it_is_told(self):
+        # a flip-flop, which drives 8 at most, with a pin and two gates: three loads, and ten with the pin as 8
+        n = to_pin(FF, "Q", 2)
+        f, pins, pl = self.place(n)
+        self.assertEqual(buffer_nets(f, pins, n, pl), (Repair(16, {}), []))
+        self.assertEqual(buffer_nets(f, pins, n, pl, pin_load=6), (Repair(16, {}, 6), []))  # 8 loads: at the limit
+        repair, report = buffer_nets(f, pins, n, pl, pin_load=8)
+        self.assertEqual((report, repair.pin_load, list(repair.nets)), ([("out_0", 10, 1)], 8, ["out_0"]))
+        (b,) = repair.buffers(n)
+        # the pin is behind a buffer of its own, and the driver has the buffer's input where the pin was
+        self.assertEqual(repair.nets["out_0"], {"out_0": [("d", "Q"), (b, "A"), ("u0", "A"), ("u1", "A")],
+                                                f"out_0_{b}": [(b, "X"), (None, "out_0")]})
+        self.assertEqual(check_repair(f, pins, n, pl, repair), [])
+        # the buffer is the free one nearest the driver
+        at = f.cells[pl["d"]]
+        far = lambda c: abs(f.cells[c].llx + f.cells[c].width / 2 - at.llx - at.width / 2) + abs(f.cells[c].lly - at.lly)
+        self.assertEqual(far(b), min(far(c) for c in free_buffers(f, pl)))
+        # an inverter drives 16: the same net is within its limit, and over a limit of 9
+        n = to_pin(INV, "Y", 2)
+        f, pins, pl = self.place(n)
+        self.assertEqual(buffer_nets(f, pins, n, pl, pin_load=8)[1], [])
+        repair, report = buffer_nets(f, pins, n, pl, 9, pin_load=8)
+        self.assertEqual((report, len(repair.buffers(n))), ([("out_0", 10, 1)], 1))
+        with self.assertRaisesRegex(RepairError, "^a pin counts for at least one load, not 0$"):
+            buffer_nets(f, pins, n, pl, pin_load=0)
+
+    def test_the_net_on_a_pin_keeps_the_pins_name(self):
+        """A netlist calls the net on a pin by the pin. With the pin behind a buffer the DEF and the netlist both
+        give the pin's name to the buffer's net, and the driver's net the name the repair gave the buffer's."""
+        for gates, weight in ((2, 8), (12, 1)):  # a buffer for the pin alone, and a tree with the pin under it
+            n = to_pin(FF, "Q", gates)
+            f, pins, pl = self.place(n)
+            repair, _ = buffer_nets(f, pins, n, pl, pin_load=weight)
+            self.assertEqual(check_repair(f, pins, n, pl, repair), [])
+            pieces = repair.nets["out_0"]
+            behind = next(piece for piece, terms in pieces.items() if (None, "out_0") in terms)
+            self.assertNotEqual(behind, "out_0")
+            nets = apply(n.nets, repair)
+            self.assertEqual((nets["out_0"], nets[behind]), (pieces[behind], pieces["out_0"]))
+            self.assertEqual(list(nets), [behind if k == "out_0" else "out_0" if k == behind else k for k in pieces])
+            b = pieces[behind][0][0]
+            text = placed_def(f, pins, n, pl, repair=repair)
+            self.assertRegex(text, rf"\n- out_0 \( {re.escape(b)} X \)[^;]*\( PIN out_0 \)")
+            self.assertRegex(text, rf"\n- {re.escape(behind)} \( d Q \)")
+            v = placed_verilog(f, pins, n, pl, repair=repair)
+            self.assertRegex(v, rf"buf_2 {re.escape(b)} \([^;]*\.X\(out_0\)")
+            self.assertRegex(v, rf"dfbbp_1 d \([^;]*\.Q\({re.escape(behind)}\)")
+        # an input pin drives its net and stays on the net of its name
+        self.assertEqual(list(apply(self.n.nets, self.repair))[:len(self.n.nets)].count("rst_n"), 1)
+        self.assertEqual(apply(self.n.nets, self.repair)["rst_n"], self.repair.nets["rst_n"]["rst_n"])
+
+    def test_pins_are_left_and_reported_when_the_buffers_run_out(self):
+        n = to_pin(FF, "Q", 2)
+        n.ports["out_1"] = "OUTPUT"
+        n.nets["out_1"] = [("d", "Q_N"), (None, "out_1"), ("u2", "A")]
+        n.cells.update({"u2": INV, **{f"b{k}": BUF for k in range(4)}})  # four of the tile's five buffers in use
+        f, pins, pl = self.place(n, 1, 1)
+        repair, report = buffer_nets(f, pins, n, pl, pin_load=8)
+        self.assertEqual(report, [("out_0", 10, 1), ("out_1", 9, "it needs 1 buffers and 0 are free")])
+        self.assertEqual(list(repair.nets), ["out_0"])
+
     def test_two_levels_of_buffers(self):
         n = fan(None, None, 40, port="in_0")
         f, pins, pl = self.place(n)
@@ -221,6 +293,15 @@ class RepairTest(unittest.TestCase):
             self.assertEqual((doc["design"], doc["max_fanout"], list(doc["nets"])), ("sasic_top", MAX_FANOUT, ["rst_n"]))
             self.assertEqual(doc["nets"]["rst_n"]["rst_n"][0], [None, "rst_n"])
             self.assertEqual(read_repair(path, self.f, self.pins, self.n, self.pl), self.repair)
+            # what a pin was counted for is kept, and a file from before pins had a weight reads as one load
+            self.assertEqual(doc["pin_load"], 1)
+            heavy = Repair(self.repair.max_fanout, self.repair.nets, 8)
+            write_repair(path, self.n, heavy)
+            self.assertEqual(read_repair(path, self.f, self.pins, self.n, self.pl), heavy)
+            del doc["pin_load"]
+            with open(path, "w") as fh:
+                json.dump(doc, fh)
+            self.assertEqual(read_repair(path, self.f, self.pins, self.n, self.pl), self.repair)
 
             # the design with one flip-flop fewer: the repair names a cell it does not have
             other = load_netlist(random_design(100, flops=39))
@@ -228,6 +309,7 @@ class RepairTest(unittest.TestCase):
                                                      r"rst_n_\S+: \$g\$139 is not a free buffer cell of the fabric$"):
                 read_repair(path, self.f, self.pins, other, constructive(self.f, self.pins, other))
             for text in ("nets: 3\n", '{"nets": {}}', '{"max_fanout": "16", "nets": {}}',
+                         '{"max_fanout": 16, "pin_load": 0, "nets": {}}',
                          '{"max_fanout": 16, "nets": {"a": {"a": [["u", "A", "B"]]}}}', '{"max_fanout": 16, "nets": [1]}'):
                 with open(path, "w") as fh:
                     fh.write(text)

@@ -14,7 +14,7 @@ from sasic.hold import read_hold
 from sasic.netlist import Netlist, load_netlist
 from sasic.pins import plan
 from sasic.place import PlacementError, constructive, read_placement, wirelength
-from sasic.repair import buffer_nets, read_repair
+from sasic.repair import buffer_nets, driver, read_repair
 from sasic.tie import far_constants, open_inputs
 from sasic.tile import load_tile
 from sasic.treewires import read_wires, wires_def
@@ -602,6 +602,21 @@ class CliTest(unittest.TestCase):
             self.assertIn(f", {len(open_inputs(mf, mpl, mn.nets))} open inputs tied, ", out)
             with open(out_def) as fh:
                 self.assertEqual(fh.read(), placed_def(mf, plan(mf.die_w, mf.die_h), mn, mpl, tie=True))
+
+            # a pin counted as more loads than the limit: every net with an output pin gets a buffer for it
+            rc, out, err = sasic("repair", tile, design, placement, "--pin-load", "17", "-o", repair)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertRegex(out, r": \d+ nets over the fanout limit of 16 with a pin counted as 17 loads, \d+ repeated ")
+            heavy = read_repair(repair, f, pins, n, pl)
+            # the nets a cell of the design drives onto a pin, a tie cell's left out: those never switch
+            on_pins = [net for net, terms in n.nets.items()
+                       if (driver(f, n, terms) or (None,))[0] is not None and any(inst is None for inst, _ in terms)
+                       and not n.cells[driver(f, n, terms)[0]].endswith("conb_1")]
+            self.assertEqual((heavy.pin_load, sorted(set(heavy.nets) - {"rst_n"})), (17, sorted(on_pins)))
+            self.assertGreater(len(on_pins), 3)
+            rc, out, err = sasic("def", tile, design, placement, "--repair", repair, "--tie", "-o", out_def,
+                                 "--verilog", os.path.join(d, "p.v"))
+            self.assertEqual((rc, err), (0, ""))
 
             # nets that are left are named, the rest is still repaired
             rc, out, err = sasic("repair", tile, design, placement, "--max-fanout", "2", "-o", repair)

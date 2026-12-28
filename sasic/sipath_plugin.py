@@ -233,6 +233,13 @@ def _fanout(ctx, param: str, own: int) -> int:
     return min(own, int(limit)) if limit else own
 
 
+# What sasic_repair counts an output pin for, in loads. SiPath loads every output of a macro with the PDK's
+# output_load (constraints.output_load: 33 fF on SKY130, the input of a 16x inverter), and the inputs of the
+# fabric's gates are 2 to 5 fF each. On the arith example a flip-flop with a pin and one to three gates on a
+# long wire missed the slew limit; the same flip-flops with a buffer in front of the pin meet it.
+PIN_LOAD = 8
+
+
 # ------------------------------------------------------------------------------- scores
 @registry.score
 def sasic_wirelength(m):
@@ -387,16 +394,21 @@ def sasic_clock(ctx):
                    Param("max_fanout", "int", None, "loads one driver sees at most before its net is "
                          "repeated; a cell type with max_fanout in the tile description takes fewer (default: "
                          f"the PDK's max_fanout, and {MAX_FANOUT} at most or where it has none)", min=2),
+                   Param("pin_load", "int", PIN_LOAD, "loads an output pin among a net's loads counts for; a net "
+                         "over its limit by that alone gets a buffer in front of the pin. SiPath loads every "
+                         "output of a macro with the PDK's output_load, on SKY130 a 16x inverter's input: about "
+                         "eight inputs of the fabric's gates", min=1),
                ])
 def sasic_repair(ctx):
-    """Repeat the nets with too many loads through the fabric's spare buffers (``sasic repair``)."""
+    """Repeat the nets with too many loads through the fabric's spare buffers (``sasic repair``). An output pin
+    counts as ``pin_load`` loads, so a weak driver is not left to drive one."""
     d = _Placed(ctx, "sasic_repair")
     if d.state.get("hold"):
         raise SasicStepError("sasic_repair after sasic_hold: a hold padding is made for the repair it is given, "
                              "so repair first")
     limit = _fanout(ctx, "max_fanout", MAX_FANOUT)
     free = len(free_buffers(d.fabric, d.pl))
-    repair, report = buffer_nets(d.fabric, d.pins, d.netlist, d.pl, limit)
+    repair, report = buffer_nets(d.fabric, d.pins, d.netlist, d.pl, limit, ctx.params.get("pin_load", PIN_LOAD))
     out = ctx.path("repair.json")
     write_repair(out, d.netlist, repair)
     left = [r for r in report if not isinstance(r[2], int) and r[2] != CONSTANT]

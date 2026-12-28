@@ -1595,7 +1595,7 @@ the paths through it lose time. `sasic repair` cuts such a net into a tree of th
 
 ```bash
 sasic repair fabric/nand2_11x66.yaml designs/synth/6502_nand2_11x66_mapped.json output/6502.place.json \
-    -o output/6502.repair.json [--max-fanout 16]
+    -o output/6502.repair.json [--max-fanout 16] [--pin-load 1]
 ```
 
 ```
@@ -1606,6 +1606,19 @@ sasic_top on nand2_11x66_10x10: 22 nets over the fanout limit of 16, 19 repeated
 driver's cell type in the tile file when that is lower: a flip-flop (`dfbbp_1`) drives 8 at most. The clock is
 the clock tree's. A net a tie cell holds never switches and is left to tie-off, which spreads its loads over
 the tie cells of their own tiles (section 4.10).
+
+**Output pins.** A pin among a net's loads counts as `--pin-load` loads: 1 by default, a load like a cell's
+input. What a pin drives outside the fabric can be much heavier. SiPath loads every output of a macro with the
+input of a 16x inverter, 33 fF, which is about eight inputs of the fabric's gates; with `--pin-load 8` a
+flip-flop, which drives 8 at most, is over its limit with a pin and one gate. A net that is within its limit
+by the number of its loads and over it by what its pins weigh is not cut into a tree: each of its pins gets a
+buffer of its own, the free one nearest the driver, and the driver has the buffer's input in the pin's place.
+The length of the wire is not looked at.
+
+On arith on 10 × 10 tiles, routed and extracted in SiPath, four flip-flops that each drove a pin and one to
+three gates over a long wire had transitions of 0.86 to 1.01 ns, against a limit of 0.75 ns. With a pin counted
+as 8 loads each of the eight flip-flops that drive a pin has a buffer in front of the pin, and SiPath's report
+after extraction lists no transition over the limit.
 
 **The buffers.** The cells of the type marked `buffer: true` in the tile file (`buf_2`, five a tile) that the
 placement did not use. The loads of a net are grouped by where they are, and each group's buffer goes to a free
@@ -1618,12 +1631,16 @@ left as it is and named in a warning; so is a net nothing drives.
 
 **The file.** For each net that was cut, its pieces: the first keeps the net's name and starts at its driver,
 the others are named after the net and their buffer's fabric cell. A term is `[cell, pin]`, or `[null, port]`.
+A netlist calls the net on a pin by the pin's name, so for a net named after an output pin that is now behind
+a buffer the DEF and the netlist exchange two names: the buffer's net has the pin's, and the driver's net the
+one the file gives the buffer's.
 The Z80's reset, 137 loads through nine buffers:
 
 ```json
 {
  "design": "sasic_top",
  "max_fanout": 16,
+ "pin_load": 1,
  "nets": {
   "rst_n": {
    "rst_n": [[null, "rst_n"], ["T2Y6__R4_B2R", "A"], ["T5Y4__R4_B2R", "A"], "..."],
@@ -1926,7 +1943,7 @@ without a placement, `sasic_hold` without a load before it, `sasic_route` withou
 |------|--------------|------------|--------------|
 | `sasic_place` | `sasic place` | `seed`, `effort`, `seconds` | shortest wirelength |
 | `sasic_clock` | `sasic clock` | `fanout`, `max_skew`, `max_latency`, `buffer_delay`, `tree` | least skew, then least wire |
-| `sasic_repair` | `sasic repair` | `max_fanout` | fewest nets left over the limit, then fewest buffers |
+| `sasic_repair` | `sasic repair` | `max_fanout`, `pin_load` | fewest nets left over the limit, then fewest buffers |
 | `sasic_load` | OpenROAD: reads the fabric, times it | `hold_margin` | - |
 | `sasic_hold` | `sasic hold` | `per_buffer`, `margin`, `max_buffers` | fewest endpoints left, then fewest buffers |
 | `sasic_route` | OpenROAD: global and detailed routing | `adjustment`, `min_layer_adjustment`, `detailed`, `iters`, `max_drc`, `max_antenna` | fewest violations, then setup slack |
@@ -1943,7 +1960,8 @@ The lengths (`max_skew`, `max_latency`, `buffer_delay`) are in microns, the time
 commands' own, but for the two limits on a driver's loads, `fanout` and `max_fanout`: with none given they are
 the PDK's (`constraints.max_fanout` in SiPath's description of it: 10 on SKY130), and the commands' 16 where
 that is more or the PDK has none. SiPath's timing check counts every driver's loads against the PDK's limit,
-and a clock buffer with 11 flip-flops failed it. Each parameter is described where its step is declared, in
+and a clock buffer with 11 flip-flops failed it. `pin_load` is 8 in `sasic_repair`, where the command has 1:
+SiPath loads every output pin as section 4.9 says. Each parameter is described where its step is declared, in
 `sasic/sipath_plugin.py`.
 
 The four steps that run a `sasic` command need no OpenROAD. Each writes what its command writes (the placement,
@@ -2450,7 +2468,7 @@ sasic place  TILE.yaml NETLIST -o PLACEMENT.json \
     [--top MODULE] [--seed 1] [--effort 1000 | --seconds S]
 sasic clock  TILE.yaml NETLIST PLACEMENT.json -o CLOCK.json \
     [--fanout 16] [--max-skew UM] [--max-latency UM] [--buffer-delay UM] [--top MODULE]
-sasic repair TILE.yaml NETLIST PLACEMENT.json -o REPAIR.json [--max-fanout 16] [--top MODULE]
+sasic repair TILE.yaml NETLIST PLACEMENT.json -o REPAIR.json [--max-fanout 16] [--pin-load 1] [--top MODULE]
 sasic hold   TILE.yaml NETLIST PLACEMENT.json SLACKS -o HOLD.json \
     [--repair REPAIR.json] [--add HOLD.json] [--per-buffer 0.1] [--margin 0] [--max-buffers 8] [--top MODULE]
 sasic def    TILE.yaml NETLIST PLACEMENT.json -o PLACED.def \
