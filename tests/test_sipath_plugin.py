@@ -139,6 +139,34 @@ class PluginTest(unittest.TestCase):
         self.assertGreater(s["sasic_violations"]({"drc": 0, "wns": -1.0}), s["sasic_violations"]({"drc": 3, "wns": 2.0}))
         self.assertGreater(s["sasic_violations"]({"wns": 1.0}), s["sasic_violations"]({"wns": 0.5}))
 
+    def test_the_fanout_limits_default_to_the_pdks(self):
+        """With no limit given, sasic_clock and sasic_repair take the PDK's max_fanout, which SiPath's timing check
+        counts every driver's loads against, and never more than the commands' own 16."""
+        import json
+        d = self.design()
+
+        def pdk_with(limit):
+            def load(*args, **kw):
+                pdk = type(self).load_pdk(*args, **kw)
+                pdk.constraints = {"max_fanout": limit} if limit else {}
+                return pdk
+            return load
+        for pdks, given, want in ((None, None, 16), (10, None, 10), (30, None, 16), (10, 4, 4), (None, 12, 12)):
+            with tempfile.TemporaryDirectory() as td:
+                self.load_pdk = pdk_with(pdks)  # the flow's PDK, with this limit or with none
+                f = self.flow(d, td)
+                placed = self.step(f, "sasic_place", variants=[{"effort": 0}])
+                clock = self.step(f, "sasic_clock", placed, [{"fanout": given}] if given else None)
+                repair = self.step(f, "sasic_repair", clock, [{"max_fanout": given}] if given else None)
+                with open(clock.outputs["sasic"]["clock"]) as fh:
+                    tree = json.load(fh)
+                with open(repair.outputs["sasic"]["repair"]) as fh:
+                    self.assertEqual((tree["fanout"], json.load(fh)["max_fanout"]), (want, want), (pdks, given))
+                # 30 flip-flops: the leaf buffers the limit asks for at least
+                self.assertGreaterEqual(clock.metrics["sasic_clock_buffers"], -(-30 // want), (pdks, given))
+        self.assertIsNone(self.params.DECLARED["sasic_clock"]["fanout"].default)
+        self.assertIsNone(self.params.DECLARED["sasic_repair"]["max_fanout"].default)
+
     def test_a_design_file(self):
         with tempfile.TemporaryDirectory() as td:
             for name, text in (("d.v", "module sasic_top (); endmodule\n"), ("d.sdc", "")):

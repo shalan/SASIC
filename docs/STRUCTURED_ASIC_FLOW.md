@@ -1940,7 +1940,11 @@ it, how many there are, how many the clock reaches and how many of those are the
 design instead, on a tile that does not wire its flip-flops to its tree; on `nand2h_11x66` it fails the step.
 
 The lengths (`max_skew`, `max_latency`, `buffer_delay`) are in microns, the times in ns. The defaults are the
-commands' own; each parameter is described where its step is declared, in `sasic/sipath_plugin.py`.
+commands' own, but for the two limits on a driver's loads, `fanout` and `max_fanout`: with none given they are
+the PDK's (`constraints.max_fanout` in SiPath's description of it: 10 on SKY130), and the commands' 16 where
+that is more or the PDK has none. SiPath's timing check counts every driver's loads against the PDK's limit,
+and a clock buffer with 11 flip-flops failed it. Each parameter is described where its step is declared, in
+`sasic/sipath_plugin.py`.
 
 The four steps that run a `sasic` command need no OpenROAD. Each writes what its command writes (the placement,
 the clock tree, the repair, the padding) and then the fabric as it stands, as `sasic def` would with what the
