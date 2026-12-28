@@ -339,7 +339,8 @@ buffers, none driving more than `--fanout` loads (16 by default). With `--clock`
 at those buffers; without it, the clock is one net from the pin to every flip-flop.
 
 `sasic repair` cuts every net with more than `--max-fanout` loads (16 by default, 8 on a flip-flop's output)
-into a tree of the fabric's spare buffers. `--tie` holds every input that nothing drives, most of them on
+into a tree of the fabric's spare buffers. With `--pin-load N` an output pin counts as N loads, and a net over
+its limit by that alone gets a spare buffer in front of the pin. `--tie` holds every input that nothing drives, most of them on
 cells the design does not use, high or low from a tie cell of its own tile, and moves the loads of the design's
 own constants onto tie cells of their tiles too.
 

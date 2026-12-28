@@ -47,7 +47,7 @@ from .pins import plan
 from .place import MOVES_PER_CELL, anneal, constructive, fit, read_placement, wirelength, write_placement
 from .standin import summary
 from .power import build_grid, grid_problems
-from .repair import CONSTANT, MAX_FANOUT, buffer_nets, free_buffers, read_repair, write_repair
+from .repair import CONSTANT, MAX_FANOUT, PIN_LOAD, buffer_nets, free_buffers, read_repair, write_repair
 from .tie import far_constants, open_inputs
 from .tile import load_tile
 from .treewires import read_wires, spell, unrouted, wires_def
@@ -253,12 +253,13 @@ def cmd_repair(a) -> int:
     fabric, netlist, pl = read_placement(a.placement, tile, netlist)
     pins = plan(fabric.die_w, fabric.die_h)
     free = len(free_buffers(fabric, pl))
-    repair, report = buffer_nets(fabric, pins, netlist, pl, a.max_fanout)
+    repair, report = buffer_nets(fabric, pins, netlist, pl, a.max_fanout, a.pin_load)
     write_repair(a.out, netlist, repair)
     used = sum(r[2] for r in report if isinstance(r[2], int))
     # a constant net switches nothing, so it is counted and not warned about
     constants = sum(1 for r in report if r[2] == CONSTANT)
-    print(f"{netlist.name} on {fabric.name}: {_n(len(report), 'net')} over the fanout limit of {a.max_fanout}, "
+    weighed = f" with a pin counted as {a.pin_load} loads" if a.pin_load > 1 else ""
+    print(f"{netlist.name} on {fabric.name}: {_n(len(report), 'net')} over the fanout limit of {a.max_fanout}{weighed}, "
           f"{len(repair.nets)} repeated through {used} of the {_n(free, 'free buffer')}"
           + (f", {_n(constants, 'constant')} left to sasic def --tie" if constants else "")
           + f" -> {a.out}")
@@ -446,6 +447,9 @@ def main(argv=None) -> int:
     p.add_argument("--max-fanout", type=int, default=MAX_FANOUT,
                    help=f"loads one driver sees at most before its net is repeated (default {MAX_FANOUT}); "
                         "a cell type with max_fanout in the tile description takes fewer")
+    p.add_argument("--pin-load", type=int, default=PIN_LOAD,
+                   help=f"loads an output pin among a net's loads counts for (default {PIN_LOAD}); a net over its "
+                        "limit by that alone gets a buffer in front of the pin")
     p.set_defaults(fn=cmd_repair)
 
     p = sub.add_parser("hold", help="pad the endpoints a timer reports as failing hold with spare buffers")

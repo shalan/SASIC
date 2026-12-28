@@ -6,6 +6,12 @@ Every load of a repaired net ends up behind the same number of buffers. The buff
 buffer type (``buffer: true`` in the tile description) that the placement left free, chosen near the loads they
 drive, by the same grouping and assignment that builds the clock tree (clock.py).
 
+An output pin can be a heavier load than a cell's input: a flow that takes the fabric as a macro loads every
+output with a large gate's input. ``pin_load`` is how many loads a pin among a net's loads counts for. A net
+that is within its limit by the number of its loads and over it by what its pins weigh is not cut into a tree:
+each of its pins gets a buffer of its own, the free one nearest the driver, which then drives a buffer's input
+in the pin's place.
+
 A repair is a list of the nets that were cut and, for each, the pieces it now consists of. A buffer keeps its
 fabric cell's name. The design's netlist and placement are not changed; ``sasic def --repair`` writes the pieces
 in place of the net.
@@ -15,7 +21,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from .clock import ClockError, Layout, _balanced, _embed, _levels, layout
+from .clock import ClockError, Layout, _balanced, _dist, _embed, _levels, layout
 from .fabric import Fabric
 from .netlist import Netlist
 from .pins import Pin
@@ -23,6 +29,8 @@ from .place import centre, clock_nets
 
 # loads one driver sees at most before its net is repeated, unless told otherwise
 MAX_FANOUT = 16
+# loads a pin among a net's loads counts for, unless told otherwise: one, as a cell's input does
+PIN_LOAD = 1
 # why a net held by a tie cell is left as it is: sasic def --tie spreads its loads over tie cells (tie.py)
 CONSTANT = "it is a constant"
 
@@ -38,6 +46,8 @@ class Repair:
     max_fanout: int
     # net of the design -> the nets it was cut into (the first keeps its name), each a list of terms, driver first
     nets: dict[str, dict[str, list[Term]]]
+    # loads a pin among a net's loads was counted for
+    pin_load: int = PIN_LOAD
 
     def buffers(self, netlist: Netlist) -> list[str]:
         """The fabric cells used as buffers, in the order the pieces name them."""
@@ -92,15 +102,19 @@ def _fresh(base: str, taken: set[str]) -> str:
 
 
 def buffer_nets(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str, str],
-                max_fanout: int = MAX_FANOUT) -> tuple[Repair, list[tuple[str, int, int | str]]]:
-    """Repeats every signal net with more loads than its driver may see.
+                max_fanout: int = MAX_FANOUT, pin_load: int = PIN_LOAD
+                ) -> tuple[Repair, list[tuple[str, int, int | str]]]:
+    """Repeats every signal net with more loads than its driver may see, a pin among them counted as
+    ``pin_load`` loads.
 
     Returns the repair and a report, one entry for each net over the limit: (net, loads, buffers used), or
-    (net, loads, why it was left as it is). The widest nets go first, so that if the free buffers run out they
-    went where they matter most. Clock nets are left to the clock tree, and a net a tie cell holds is left as
-    it is: it never switches."""
+    (net, loads, why it was left as it is), the loads as they are counted. The widest nets go first, so that if
+    the free buffers run out they went where they matter most. Clock nets are left to the clock tree, and a net
+    a tie cell holds is left as it is: it never switches."""
     if max_fanout < 2:
         raise RepairError(f"the fanout limit has to be at least 2, not {max_fanout}")
+    if pin_load < 1:
+        raise RepairError(f"a pin counts for at least one load, not {pin_load}")
     types = _types(fabric, netlist)
     buf = fabric.tile.buffer
     if buf is None:
@@ -124,7 +138,8 @@ def buffer_nets(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str,
     wide = []
     for name, terms in netlist.nets.items():
         drv = driver(fabric, netlist, terms)
-        loads = len(terms) - (drv is not None)
+        # the loads as the driver sees them: a pin among them weighs pin_load
+        loads = len(terms) - (drv is not None) + (pin_load - 1) * sum(1 for t in terms if t[0] is None and t != drv)
         if name not in skip and loads > allowed(drv):
             wide.append((-loads, name, drv))
     taken = set(netlist.nets) | set(netlist.ports) | {p.name for p in pins}
@@ -140,6 +155,22 @@ def buffer_nets(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str,
             continue
         F = allowed(drv)
         loads = [t for t in netlist.nets[name] if t != drv]
+        if len(loads) <= F:
+            # over the limit only by what its pins weigh: a buffer for each pin, the free one nearest the driver
+            ports = [t for t in loads if t[0] is None]
+            if len(ports) > len(free):
+                report.append((name, n_loads, f"it needs {len(ports)} buffers and {len(free)} are free"))
+                continue
+            at, behind = where(drv), {}
+            for t in ports:
+                behind[t] = min(free, key=lambda c: (_dist((lay.cells[c].x, lay.cells[c].y), at), c))
+                free.discard(behind[t])
+            pieces = {name: [drv] + [(behind[t], in_pin) if t in behind else t for t in loads]}
+            for t, b in behind.items():
+                pieces[_fresh(f"{name}_{b}", taken)] = [(b, out_pin), t]
+            cut[name] = pieces
+            report.append((name, n_loads, len(ports)))
+            continue
         # a load is known to the tree builder by its place in the list, so two pins of one cell stay apart
         points = [(*where(t), k) for k, t in enumerate(loads)]
         L = _levels(len(loads), F)
@@ -161,7 +192,18 @@ def buffer_nets(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str,
         cut[name] = pieces
         report.append((name, n_loads, len(pieces) - 1))
     # in the design's own order, whatever order the nets were repaired in
-    return Repair(max_fanout, {name: cut[name] for name in netlist.nets if name in cut}), report
+    return Repair(max_fanout, {name: cut[name] for name in netlist.nets if name in cut}, pin_load), report
+
+
+def _named(net: str, pieces: dict[str, list[Term]]) -> dict[str, list[Term]]:
+    """A repaired net's pieces under the names the DEF and the netlist give them: the repair's own, but for a
+    net that has the name of an output pin it is on. A netlist calls the net on a pin by the pin, so when that
+    pin ends up behind a buffer the piece on the pin has the net's name, and the driver's piece that piece's."""
+    on_pin = next((piece for piece, terms in pieces.items() if piece != net and (None, net) in terms), None)
+    if on_pin is None:
+        return pieces
+    swap = {net: on_pin, on_pin: net}
+    return {swap.get(piece, piece): terms for piece, terms in pieces.items()}
 
 
 def apply(nets: dict[str, list[Term]], repair: Repair) -> dict[str, list[Term]]:
@@ -169,7 +211,7 @@ def apply(nets: dict[str, list[Term]], repair: Repair) -> dict[str, list[Term]]:
     out: dict[str, list[Term]] = {}
     for name, terms in nets.items():
         if name in repair.nets:
-            out.update(repair.nets[name])
+            out.update(_named(name, repair.nets[name]))
         else:
             out[name] = terms
     return out
@@ -246,7 +288,7 @@ def check_repair(fabric: Fabric, pins: list[Pin], netlist: Netlist, pl: dict[str
 def write_repair(path: str, netlist: Netlist, repair: Repair) -> None:
     """The repair as JSON: for each net that was cut, its pieces, each a list of [cell, pin] with the driver
     first; a port is [null, port] and a buffer is named by its fabric cell."""
-    doc = {"design": netlist.name, "max_fanout": repair.max_fanout,
+    doc = {"design": netlist.name, "max_fanout": repair.max_fanout, "pin_load": repair.pin_load,
            "nets": {net: {piece: [list(t) for t in terms] for piece, terms in pieces.items()}
                     for net, pieces in repair.nets.items()}}
     with open(path, "w") as f:
@@ -262,6 +304,9 @@ def read_repair(path: str, fabric: Fabric, pins: list[Pin], netlist: Netlist, pl
             limit = doc["max_fanout"]
             if isinstance(limit, bool) or not isinstance(limit, int):
                 raise TypeError("max_fanout")
+            weight = doc.get("pin_load", PIN_LOAD)  # a repair written before pins had a weight has none
+            if isinstance(weight, bool) or not isinstance(weight, int) or weight < 1:
+                raise TypeError("pin_load")
             nets = {}
             for net, pieces in doc["nets"].items():
                 nets[str(net)] = {}
@@ -270,7 +315,7 @@ def read_repair(path: str, fabric: Fabric, pins: list[Pin], netlist: Netlist, pl
         except (json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError) as e:
             raise RepairError(f"{path}: not a repair written by sasic repair ({e!r})") from None
     _types(fabric, netlist)
-    repair = Repair(limit, nets)
+    repair = Repair(limit, nets, weight)
     errs = check_repair(fabric, pins, netlist, pl, repair)
     if errs:
         more = f", and {len(errs) - 3} more" if len(errs) > 3 else ""

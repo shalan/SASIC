@@ -161,11 +161,18 @@ class PluginTest(unittest.TestCase):
                 with open(clock.outputs["sasic"]["clock"]) as fh:
                     tree = json.load(fh)
                 with open(repair.outputs["sasic"]["repair"]) as fh:
-                    self.assertEqual((tree["fanout"], json.load(fh)["max_fanout"]), (want, want), (pdks, given))
+                    doc = json.load(fh)
+                self.assertEqual((tree["fanout"], doc["max_fanout"]), (want, want), (pdks, given))
+                # an output pin is 8 loads to the step, as SiPath loads a macro's outputs, and what the flow says
+                self.assertEqual(doc["pin_load"], 8)
+                lighter = self.step(f, "sasic_repair_light", clock, [{"pin_load": 1}], fn="sasic_repair")
+                with open(lighter.outputs["sasic"]["repair"]) as fh:
+                    self.assertEqual(json.load(fh)["pin_load"], 1)
                 # 30 flip-flops: the leaf buffers the limit asks for at least
                 self.assertGreaterEqual(clock.metrics["sasic_clock_buffers"], -(-30 // want), (pdks, given))
         self.assertIsNone(self.params.DECLARED["sasic_clock"]["fanout"].default)
         self.assertIsNone(self.params.DECLARED["sasic_repair"]["max_fanout"].default)
+        self.assertEqual(self.params.DECLARED["sasic_repair"]["pin_load"].default, 8)
 
     def test_a_design_file(self):
         with tempfile.TemporaryDirectory() as td:
