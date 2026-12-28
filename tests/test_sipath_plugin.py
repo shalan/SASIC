@@ -64,10 +64,15 @@ class PluginTest(unittest.TestCase):
         cls.MissingPrerequisite, cls.StepFailed = MissingPrerequisite, StepFailed
 
         class Session(FakeSession):
-            """the fake session, with a canned answer also as the command's printed output"""
+            """the fake session, with a canned answer also as the command's printed output; and the reports a
+            command is asked for are written, as OpenROAD writes them: SiPath takes a routing or an antenna check
+            whose report is not there afterwards for one that failed to write it"""
 
             def run(self, script, check=True, timeout=None):
                 r = super().run(script, check=check, timeout=timeout)
+                for report in re.findall(r"-(?:output_drc|report_file) \{?([^\s{}]+)", script):
+                    with open(report, "w"):
+                        pass
                 return Result(r.rc, r.value, r.value)
         cls.Session = Session
 
@@ -489,7 +494,8 @@ class PluginTest(unittest.TestCase):
             load = self.step(f, "sasic_load", clock)
             asked = "\n".join(self.sessions[-1].scripts)
             state = clock.outputs["sasic"]
-            self.assertIn(f"read_verilog {state['verilog']}", asked)
+            # the netlist read is the clock step's: SiPath reads a copy of it, made for the load
+            self.assertRegex(asked, rf"read_verilog \S*{re.escape(os.path.basename(state['verilog']))}\n")
             self.assertIn("link_design sasic_top", asked)
             self.assertIn(f"read_def -floorplan_initialize {state['def']}", asked)
             # the supply nets are made, special and each with its pin, before the DEF is read: OpenROAD skips
