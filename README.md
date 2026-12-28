@@ -354,7 +354,9 @@ as an instance, on the DEF's nets.
 
 `sasic/sipath_plugin.py` makes the commands above, and the routing of the flow guide, steps of
 [SiPath](https://github.com/shalan/sipath): placement with several seeds, clock tree, repair, the load into
-OpenROAD, hold padding and routing, each attempt kept with its files and measurements.
+OpenROAD, hold padding and routing, each attempt kept with its files and measurements. SiPath's own steps then
+run on the routed fabric: parasitic extraction, KLayout's design-rule check, the layout against the netlist,
+the antenna check and timing on the extracted parasitics.
 
 ```bash
 pip install -e ".[sipath]"

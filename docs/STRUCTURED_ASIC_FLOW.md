@@ -1927,6 +1927,13 @@ flow:
   fn: sasic_load
 - step: sasic_route
   variants: [{}, {min_layer_adjustment: 0.3}]
+- step: extract                      # SiPath's own steps from here on
+- step: drc
+- step: lvs
+- step: antenna
+  variants: [{require: []}]
+- step: timing
+  variants: [{fail_on_violation: false}]
 ```
 
 `netlist` is the Verilog netlist synthesis writes next to the JSON one. `supply_names` gives SiPath's two
@@ -1987,6 +1994,21 @@ antenna diodes and no fill, since each would add a cell or move one. A route wit
 `max_drc` (0) fails. Antenna violations are counted and limited only when `max_antenna` is set: a fixed fabric
 has no diode to add.
 
+**After the route.** To SiPath the routed fabric is a routed design, and its own steps take it as it is; none
+of the five in the example is the plugin's.
+
+- `extract` writes the wires' parasitics for every corner.
+- `drc` streams the layout to GDS and runs KLayout with the PDK's rules on it.
+- `lvs` compares the layout with the netlist.
+- `antenna` is OpenROAD's antenna check as a check of its own. With `require: []` what it finds is reported and
+  does not fail the run, for the reason `max_antenna` is unset: a fixed fabric has no diode to add.
+- `timing` reads the parasitics into OpenSTA. It checks setup and hold in every corner, the PDK's limits on
+  slew, fanout and capacitance, and that every net with loads has parasitics. With `fail_on_violation: false`
+  a check that fails does not stop the step: the run ends with the failed checks named, and exits 1.
+
+The steps of SiPath that change a layout are left out, since each adds cells or metal to a fabric that is
+fixed: its timing and antenna repair, and its fill.
+
 **The fabric's clock tree, routed once** (section 4.8). `examples/sipath/tree.yaml` is a flow with no design
 in it: `sasic_tree`, `sasic_load` and `sasic_route`. `sasic_tree` takes the place of the four steps that put a
 design on the fabric and writes the fabric with its tree's nets and every input tied; the route that follows
@@ -2026,30 +2048,49 @@ extensions:
 - A flow on a routed fabric has to have `sasic_clock` before the load: `sasic_route` refuses a design whose
   clock is not in the tree.
 
-**Measured.** `examples/sipath/arith.yaml` as above, with SiPath of 13 December 2026, OpenROAD
-26Q4-2853-g93e80ffb10 from SiPath's tool image and 12 threads. The whole run takes one minute.
+**Measured.** `examples/sipath/arith.yaml` as above, with SiPath of 28 December 2026, OpenROAD
+26Q4-2853-g93e80ffb10 from SiPath's tool image and 12 threads, on a machine that was doing other work. The
+whole run takes 63 minutes, 52 of them in `timing`; the steps up to the route take four.
 
 | Step | Result |
 |------|--------|
 | `sasic_place` | 15.63, 15.61 and 15.67 mm for seeds 1, 2 and 3; seed 2 goes on |
-| `sasic_clock` | 11 flip-flops under one buffer, 0.59 mm of wire |
-| `sasic_repair` | no net to repeat |
-| `sasic_load` | 14,500 cells fixed, 124 pins, 5,997 shapes of the power grid, no cell without its supplies; 11.42 ns of setup slack and 0.36 ns of hold slack |
+| `sasic_clock` | 11 flip-flops under two buffers, none with more than the PDK's 10 loads; 0.86 mm of wire |
+| `sasic_repair` | 12 nets over the limit of 10 with a pin counted as 8 loads: `rst_n` repeated through two buffers, a buffer in front of each of the eight pins a flip-flop drives, three constants left to tie-off; 10 of the 440 free buffers |
+| `sasic_load` | 14,500 cells fixed, 124 pins, 5,997 shapes of the power grid, no cell without its supplies; 11.42 ns of setup slack and 0.35 ns of hold slack |
 | `sasic_hold` | nothing to pad |
-| `sasic_route` | 0 violations and no net left unrouted either way; 54.19 mm of wire and 23,496 vias with 80 % of every layer, 54.16 mm and 23,441 with 70 % of metal 1; one antenna violation, on `clk` |
+| `sasic_route` | 0 violations and no net left unrouted either way; 54.34 mm of wire and 23,504 vias with 80 % of every layer, 54.31 mm and 23,463 with 70 % of metal 1; two antenna violations, on `clk` and `rst_n` |
+| `extract` | parasitics of the three wire corners; 11.17 ns of setup slack and 0.35 ns of hold slack with them |
+| `drc` | 0 violations |
+| `lvs` | the layout matches the netlist |
+| `antenna` | the same two nets; the worst is `clk` at the inputs of the two clock buffers, 1.90 times the limit on metal 4. Reported, not required |
+| `timing` | setup and hold met in all nine corners: 11.17 ns of setup slack at the worst (slow, most wire), 0.350 ns of hold slack at the worst (fast, least wire). No pin over the slew, fanout or capacitance limit. Every net with loads has parasitics |
+
+SiPath ends the run with `execution completed; verification OMITTED` and exits 0: every check it requires
+passed, and the two it names as left out, the metal density and the harness, are not in the flow.
+
+Before `sasic_repair` counted a pin as more than one load, the same run failed `timing`: four flip-flops that
+drove a pin and one to three gates were over the slew limit (section 4.9). Before the two fanout limits were the PDK's, a clock buffer with 11 flip-flops failed it too.
+
+`timing` takes most of the run, and nearly all of that in one check: that every net with loads has
+parasitics. OpenSTA lists 10,414 drivers without any, each an output of a cell the design does not use or
+an input pin it has no port for, and SiPath asks OpenROAD about them one at a time, in each of the nine corners
+([shalan/sipath#662](https://github.com/shalan/sipath/issues/662)). The count grows with the fabric, not with
+the design.
 
 With `hold_margin: 0.45` on the loads and `margin: 0.45` on `sasic_hold`, three endpoints are listed and padded
 with one buffer each; the second load finds the worst hold slack at 0.415 ns, and the route still ends with no
-violation. The padding is by an estimate of what a buffer adds (section 4.11), so one pass need not reach the
-margin.
+violation (measured on 13 December, with a fanout limit of 16). The padding is by an estimate of what a buffer
+adds (section 4.11), so one pass need not reach the margin.
 
-The slacks are from placement-based wire estimates and are SiPath's own, over the corners of its SKY130
-description; the table of section 5.3 is of the typical corner alone. While it reads the DEF OpenROAD warns of
-three nets it skips, `A.gray_inst.binary_count[0]`, `[2]` and `[3]`: a name that ends in an index is spelled
-one way in the netlist and another in the DEF. Nothing is lost, since the connections are the netlist's.
+The slacks of `sasic_load` and `sasic_route` are from placement-based wire estimates, those of `extract` and
+`timing` from the extracted parasitics; all are SiPath's own, over the corners of its SKY130 description, where
+the table of section 5.3 is of the typical corner alone. While it reads the DEF OpenROAD warns of three nets it
+skips, `A.gray_inst.binary_count[0]`, `[2]` and `[3]`: a name that ends in an index is spelled one way in the
+netlist and another in the DEF. Nothing is lost, since the connections are the netlist's.
 
-Not tried: SiPath's own steps after `sasic_route` (parasitic extraction, sign-off checks, the hardened views),
-and the larger designs.
+Not tried: the checks after the route on the other tiles, on a fabric with a clock tree of its own, and on
+the larger designs; SiPath's density check and its hardened views.
 
 ---
 
