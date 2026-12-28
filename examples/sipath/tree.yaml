@@ -20,6 +20,7 @@ core_utilization: 0.5          # SiPath asks a soft macro for a floorplan; the f
 netlist: none.v                # and every design file for a netlist: this one is a module of nothing
 sdc: sasic_top.sdc
 clock_ports: [clk]
+supply_names: {VDD: VPWR, VSS: VGND}   # the fabric's two supply nets, as the tile description names them
 
 plugins: [sasic.sipath_plugin]
 extensions:

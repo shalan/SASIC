@@ -1888,6 +1888,7 @@ core_utilization: 0.5          # SiPath asks a soft macro for a floorplan; the f
 netlist: ../../designs/synth/arith_nand2_11x66_mapped.v
 sdc: sasic_top.sdc
 clock_ports: [clk]
+supply_names: {VDD: VPWR, VSS: VGND}   # the fabric's two supply nets, as the tile description names them
 
 plugins: [sasic.sipath_plugin]
 extensions:
@@ -1911,7 +1912,10 @@ flow:
   variants: [{}, {min_layer_adjustment: 0.3}]
 ```
 
-`netlist` is the Verilog netlist synthesis writes next to the JSON one. `extensions.sasic` takes `tile`, `cols`,
+`netlist` is the Verilog netlist synthesis writes next to the JSON one. `supply_names` gives SiPath's two
+supplies, `VDD` and `VSS`, the names the tile description gives the fabric's (`power.nets`): SiPath's steps
+after routing look the supplies up by these names, so a `sasic_` step stops on a design file that does not
+name them as the fabric does, and says which line to add. `extensions.sasic` takes `tile`, `cols`,
 `rows`, `margin_sites`, `margin_rows` and `rings` as `sasic place` does, `tie` and `power`, both on unless
 set to `false`, as `sasic def` does, and `tree_wires`, the wires of the fabric's own clock tree (below). A flow that leaves a step out is refused before anything runs: `sasic_clock`
 without a placement, `sasic_hold` without a load before it, `sasic_route` without a load.

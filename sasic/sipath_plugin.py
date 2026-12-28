@@ -4,6 +4,7 @@ A design file loads it with ``plugins: [sasic.sipath_plugin]``, and an installed
 through the ``sipath.plugins`` entry point. The fabric is the design file's, not a step's::
 
     netlist: arith_mapped.v              # the design on the fabric's cells (tools/synth.py)
+    supply_names: {VDD: VPWR, VSS: VGND} # the fabric's two supply nets, as its tile description names them
     plugins: [sasic.sipath_plugin]
     extensions:
       sasic: {tile: fabric/nand2_11x66.yaml, cols: 10, rows: 10, rings: true}
@@ -115,6 +116,23 @@ def _wires(ctx, fabric, pins):
         raise SasicStepError(f"extensions.sasic.tree_wires: {e}") from None
 
 
+def _supplies(ctx, tile) -> list:
+    """The DEF's two supply nets, which the netlist does not have: sasic_load makes them before it reads the
+    DEF. They are the fabric's, named in its tile description, and the design file has to call SiPath's two
+    supplies by the same names: SiPath's steps after routing (extraction, the sign-off checks) look the supplies
+    up by the design file's names, and stop on a net the fabric does not have."""
+    grid = tile.power if _settings(ctx).get("power", True) else None
+    if not grid:
+        return []
+    want = {"VDD": grid.power_net, "VSS": grid.ground_net}
+    have = {name: ctx.design.net(name) for name in want}
+    if have != want:
+        raise SasicStepError(f"the fabric's supply nets are {grid.power_net} and {grid.ground_net} ({tile.path}), "
+                             f"and the design file's are {have['VDD']} and {have['VSS']}: give the design file "
+                             f"supply_names: {{VDD: {grid.power_net}, VSS: {grid.ground_net}}}")
+    return [[grid.power_net, "POWER"], [grid.ground_net, "GROUND"]]
+
+
 def _state(ctx) -> dict:
     """what the sasic steps before this one left, or {} for the first of them"""
     try:
@@ -168,6 +186,7 @@ def _emit(ctx, state: dict, fabric, pins, netlist, pl, clock=None, repair=None, 
     s = _settings(ctx)
     tie, power = s.get("tie", True), s.get("power", True)
     top = ctx.design.top
+    supplies = _supplies(ctx, fabric.tile)
     if netlist.name != top:
         raise SasicStepError(f"the design file's top is {top}, the netlist's module is {netlist.name}")
     def_path, v_path = ctx.path(f"{top}.def"), ctx.path(f"{top}.v")
@@ -184,9 +203,6 @@ def _emit(ctx, state: dict, fabric, pins, netlist, pl, clock=None, repair=None, 
         raise SasicStepError(f"extensions.sasic.tree_wires: {e}") from None
     except ClockError as e:
         raise SasicStepError(str(e)) from None
-    grid = fabric.tile.power if power else None
-    # the DEF's two supply nets, which the netlist does not have: sasic_load makes them before it reads the DEF
-    supplies = [[grid.power_net, "POWER"], [grid.ground_net, "GROUND"]] if grid else []
     out = dict(state, **{"def": def_path, "verilog": v_path, "supplies": supplies})
     out.pop("tree_nets", None)
     if wires:  # the nets that come with the fabric's wires, which no router is to touch
@@ -257,6 +273,7 @@ def sasic_place(ctx):
     """Put the design on the fabric (``sasic place``): a constructive start, then annealing."""
     p = ctx.params
     tile = _tile(ctx)
+    _supplies(ctx, tile)  # a design file that names the supplies otherwise stops here, before the annealing
     path = _design_netlist(ctx)
     design = load_netlist(path, ctx.design.top)
     fabric = _fabric(ctx, tile)
@@ -285,6 +302,7 @@ def sasic_tree(ctx):
     fabric = _fabric(ctx, tile)
     pins = plan(fabric.die_w, fabric.die_h)
     power, top = s.get("power", True), ctx.design.top
+    supplies = _supplies(ctx, tile)
     def_path, v_path = ctx.path(f"{top}.def"), ctx.path(f"{top}.v")
     try:
         with open(def_path, "w") as f:
@@ -293,8 +311,6 @@ def sasic_tree(ctx):
             f.write(tree_verilog(fabric, pins, top))
     except WiresError as e:
         raise SasicStepError(f"sasic_tree: {e}") from None
-    grid = tile.power if power else None
-    supplies = [[grid.power_net, "POWER"], [grid.ground_net, "GROUND"]] if grid else []
     ctx.outputs["sasic"] = {"def": def_path, "verilog": v_path, "supplies": supplies, "tree_only": True}
     ctx.outputs["checkpoint"] = v_path
     cp = fabric.clock_plan

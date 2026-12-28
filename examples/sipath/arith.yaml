@@ -13,6 +13,7 @@ core_utilization: 0.5          # SiPath asks a soft macro for a floorplan; the f
 netlist: ../../designs/synth/arith_nand2_11x66_mapped.v
 sdc: sasic_top.sdc
 clock_ports: [clk]
+supply_names: {VDD: VPWR, VSS: VGND}   # the fabric's two supply nets, as the tile description names them
 
 plugins: [sasic.sipath_plugin]
 extensions:
