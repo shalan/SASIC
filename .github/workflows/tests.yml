@@ -3,9 +3,15 @@ name: tests
 on:
   push:
   pull_request:
+  # every night, the plugin's tests against SiPath's main as it is then: a change there that breaks the plugin
+  # shows the next morning, not at the next pull request here
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 jobs:
   unit:
+    if: github.event_name != 'schedule'    # nothing of it changes overnight
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -30,4 +36,5 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[sipath]"
       - run: python -c "import sipath"
+      - run: pip freeze | grep -i "^sipath"    # the commit of SiPath the tests ran against, in the log
       - run: python -m unittest discover -s tests -p "test_sipath_plugin.py"
