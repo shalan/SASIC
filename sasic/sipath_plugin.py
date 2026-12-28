@@ -206,6 +206,17 @@ def _um(value, tile):
     return None if value is None else round(value * tile.dbu)
 
 
+def _fanout(ctx, param: str, own: int) -> int:
+    """A step's limit on the loads of one driver: the one given, else the PDK's (``constraints.max_fanout``: 10
+    on SKY130), which is what SiPath's timing check counts every driver's loads against, and never more than
+    the command's own default. A PDK without a limit leaves the command's default."""
+    given = ctx.params.get(param)
+    if given is not None:
+        return given
+    limit = (getattr(ctx.pdk, "constraints", None) or {}).get("max_fanout")
+    return min(own, int(limit)) if limit else own
+
+
 # ------------------------------------------------------------------------------- scores
 @registry.score
 def sasic_wirelength(m):
@@ -306,7 +317,8 @@ def sasic_tree(ctx):
 
 @registry.step("sasic_clock", tool=True, requires={"sasic_placed"}, provides={"clock_tree"}, score="sasic_skew",
                params=[
-                   Param("fanout", "int", FANOUT, "loads one buffer, or the clock pin, drives at most", min=2),
+                   Param("fanout", "int", None, "loads one buffer, or the clock pin, drives at most (default: "
+                         f"the PDK's max_fanout, and {FANOUT} at most or where it has none)", min=2),
                    Param("max_skew", "float", None, "limit on the skew, as a length of wire", unit="um", min=0),
                    Param("max_latency", "float", None, "limit on the latency, as a length of wire", unit="um", min=0),
                    Param("buffer_delay", "float", 0.0, "what a buffer adds to the latency, as a length of wire",
@@ -321,7 +333,7 @@ def sasic_clock(ctx):
     ``tree`` is ``built``."""
     p = ctx.params
     d = _Placed(ctx, "sasic_clock")
-    spec = clock_spec(d.pins, fanout=p.get("fanout", FANOUT), bufdelay=_um(p.get("buffer_delay", 0.0), d.tile),
+    spec = clock_spec(d.pins, fanout=_fanout(ctx, "fanout", FANOUT), bufdelay=_um(p.get("buffer_delay", 0.0), d.tile),
                       max_skew=_um(p.get("max_skew"), d.tile), max_latency=_um(p.get("max_latency"), d.tile))
     lay = layout(d.fabric, d.pins)
     try:
@@ -356,8 +368,9 @@ def sasic_clock(ctx):
 
 @registry.step("sasic_repair", tool=True, requires={"sasic_placed"}, provides=(), score="sasic_left",
                params=[
-                   Param("max_fanout", "int", MAX_FANOUT, "loads one driver sees at most before its net is "
-                         "repeated; a cell type with max_fanout in the tile description takes fewer", min=2),
+                   Param("max_fanout", "int", None, "loads one driver sees at most before its net is "
+                         "repeated; a cell type with max_fanout in the tile description takes fewer (default: "
+                         f"the PDK's max_fanout, and {MAX_FANOUT} at most or where it has none)", min=2),
                ])
 def sasic_repair(ctx):
     """Repeat the nets with too many loads through the fabric's spare buffers (``sasic repair``)."""
@@ -365,7 +378,7 @@ def sasic_repair(ctx):
     if d.state.get("hold"):
         raise SasicStepError("sasic_repair after sasic_hold: a hold padding is made for the repair it is given, "
                              "so repair first")
-    limit = ctx.params.get("max_fanout", MAX_FANOUT)
+    limit = _fanout(ctx, "max_fanout", MAX_FANOUT)
     free = len(free_buffers(d.fabric, d.pl))
     repair, report = buffer_nets(d.fabric, d.pins, d.netlist, d.pl, limit)
     out = ctx.path("repair.json")
