@@ -28,6 +28,7 @@ except ImportError:
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 STEPS = ("sasic_place", "sasic_clock", "sasic_repair", "sasic_hold", "sasic_load", "sasic_route", "sasic_tree")
+SUPPLIES = {"VDD": "VPWR", "VSS": "VGND"}  # SiPath's two supplies, by the names the tiles give theirs
 ROUTED = "Number of violations = 0\nTotal wire length = 5210 um\nTotal number of vias = 804"
 
 
@@ -76,10 +77,10 @@ class PluginTest(unittest.TestCase):
                 return Result(r.rc, r.value, r.value)
         cls.Session = Session
 
-    def design(self, netlist=None, **ext):
+    def design(self, netlist=None, supply_names=SUPPLIES, **ext):
         settings = dict({"tile": NAND2, "cols": 3, "rows": 3}, **ext)
         return self.Design("d", "sasic_top", netlist or verilog_design(), "x.sdc", "macro", is_core=True,
-                           core_utilization=0.5, extensions={"sasic": settings})
+                           core_utilization=0.5, supply_names=dict(supply_names), extensions={"sasic": settings})
 
     def flow(self, d, td, answers=None):
         """a flow whose OpenROAD sessions answer from ``answers`` (the first key found in a script wins)"""
@@ -184,6 +185,11 @@ class PluginTest(unittest.TestCase):
         d, steps = self.designfile.load(path)
         self.assertEqual((d.top, d.is_core, d.plugins), ("sasic_top", True, ["sasic.sipath_plugin"]))
         self.assertEqual(self.designfile.flow_problems(d, steps), [])
+        # the examples name SiPath's supplies as their tiles do: a step refuses a design file that does not
+        for example in ("arith.yaml", "tree.yaml"):
+            d, _ = self.designfile.load(os.path.join(ROOT, "examples", "sipath", example))
+            grid = load_tile(os.path.join(ROOT, d.extensions["sasic"]["tile"])).power
+            self.assertEqual((d.net("VDD"), d.net("VSS")), (grid.power_net, grid.ground_net), example)
 
     def test_the_sasic_commands_as_steps(self):
         d = self.design()
@@ -625,6 +631,25 @@ class PluginTest(unittest.TestCase):
             with self.assertRaises(self.StepFailed):
                 self.step(f, "sasic_place")
             self.assertRegex(f.attempts[-1].error, "no file .*no/such/tile.yaml")
+
+    def test_the_design_file_names_the_fabrics_supplies(self):
+        """SiPath's steps after routing look the supplies up by the design file's names: a design file that
+        does not call them what the fabric does is refused by the first step, with the line to add"""
+        said = r"supply nets are VPWR and VGND .*design file's are {} and {}: .*supply_names: \{{VDD: VPWR, VSS: VGND\}}"
+        for names, have in (({}, ("VDD", "VSS")), ({"VDD": "VPWR"}, ("VPWR", "VSS")),
+                            ({"VDD": "vccd1", "VSS": "vssd1"}, ("vccd1", "vssd1"))):
+            d = self.design(supply_names=names)
+            with tempfile.TemporaryDirectory() as td:
+                f = self.flow(d, td)
+                for step in ("sasic_place", "sasic_tree"):
+                    with self.assertRaises(self.StepFailed):
+                        self.step(f, step)
+                    self.assertRegex(f.attempts[-1].error, said.format(*have), (step, names))
+        # a fabric written without its power grid has no supply net to name
+        d = self.design(supply_names={}, power=False)
+        with tempfile.TemporaryDirectory() as td:
+            placed = self.step(self.flow(d, td), "sasic_place", variants=[{"effort": 0}])
+            self.assertEqual(placed.outputs["sasic"]["supplies"], [])
 
 
 def load_netlist_text(text):
