@@ -1,7 +1,7 @@
 # arith on 10 x 10 tiles of nand2_11x66, as a SiPath run. From the repository's root, with sasic installed
 # (pip install -e ".[sipath]") and the design synthesized (make synth):
 #
-#   python3 -m sipath run examples/sipath/arith.yaml runs/arith
+#   python3 -m sipath run examples/sipath/arith.yaml runs/arith      # about two minutes
 #
 # docs/STRUCTURED_ASIC_FLOW.md, "Running the flow in SiPath", says what each step does.
 name: arith
@@ -43,7 +43,5 @@ flow:
 - step: lvs                          # the layout against the netlist
 - step: antenna
   variants: [{require: []}]          # reported and not required: a fixed fabric has no diode to add
-# timing takes about an hour of the run's 63 minutes today, nearly all of it in its check that every loaded net
-# has parasitics (shalan/sipath#662); the steps before it take about ten
 - step: timing                       # setup, hold, slew, fanout and capacitance, on the extracted parasitics
   variants: [{fail_on_violation: false}]   # the run ends with the checks that failed listed, not with an error

@@ -2048,9 +2048,9 @@ extensions:
 - A flow on a routed fabric has to have `sasic_clock` before the load: `sasic_route` refuses a design whose
   clock is not in the tree.
 
-**Measured.** `examples/sipath/arith.yaml` as above, with SiPath of 28 December 2026, OpenROAD
-26Q4-2853-g93e80ffb10 from SiPath's tool image and 12 threads, on a machine that was doing other work. The
-whole run takes 63 minutes, 52 of them in `timing`; the steps up to the route take four.
+**Measured.** `examples/sipath/arith.yaml` as above, with SiPath at `dba29b1` (28 December 2026), OpenROAD
+26Q4-2853-g93e80ffb10 from SiPath's tool image and 12 threads. The whole run takes 1 min 48 s: 44 s up to
+the route, 52 s in `extract`, `drc`, `lvs` and `antenna` together, and 9 s in `timing`.
 
 | Step | Result |
 |------|--------|
@@ -2072,11 +2072,13 @@ passed, and the two it names as left out, the metal density and the harness, are
 Before `sasic_repair` counted a pin as more than one load, the same run failed `timing`: four flip-flops that
 drove a pin and one to three gates were over the slew limit (section 4.9). Before the two fanout limits were the PDK's, a clock buffer with 11 flip-flops failed it too.
 
-`timing` takes most of the run, and nearly all of that in one check: that every net with loads has
-parasitics. OpenSTA lists 10,414 drivers without any, each an output of a cell the design does not use or
-an input pin it has no port for, and SiPath asks OpenROAD about them one at a time, in each of the nine corners
-([shalan/sipath#662](https://github.com/shalan/sipath/issues/662)). The count grows with the fabric, not with
-the design.
+`timing` needs a SiPath from 28 December 2026 or later to be this quick. One of its checks is that every net
+with loads has parasitics. OpenSTA lists 10,414 drivers without any, each an output of a cell the design does
+not use or an input pin it has no port for; the count grows with the fabric, not with the design. SiPath
+used to ask OpenROAD about them one at a time, in each of the nine corners: 93,736 calls. It now asks about
+each once, a thousand in a call
+([shalan/sipath#662](https://github.com/shalan/sipath/issues/662)). Before that change the step took 225 s on
+this example by SiPath's own measurement, and 52 minutes here on a machine that was busy with other work.
 
 With `hold_margin: 0.45` on the loads and `margin: 0.45` on `sasic_hold`, three endpoints are listed and padded
 with one buffer each; the second load finds the worst hold slack at 0.415 ns, and the route still ends with no
